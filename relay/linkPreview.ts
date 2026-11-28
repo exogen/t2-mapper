@@ -235,15 +235,11 @@ function matchDetails(games: readonly DemoGame[]): string[] {
   );
 }
 
-/**
- * Synchronous, side-effect-free renderer for standard Open Graph + Twitter
- * Card tags. Resolve public data and image availability before calling it.
- * No Suspense or hydration is needed, so renderToStaticMarkup is sufficient.
- */
-export function generateLinkPreview(
+/** Resolve the same metadata for crawler snippets and preview documents. */
+function resolveLinkPreviewMetadata(
   input: LinkPreviewInput,
-  options: LinkPreviewOptions = {},
-): GeneratedLinkPreview {
+  options: LinkPreviewOptions,
+) {
   const siteUrl = linkPreviewUrl(
     { kind: "page", page: "home" },
     options.siteUrl,
@@ -458,17 +454,38 @@ export function generateLinkPreview(
     tags,
     details,
   };
+  return { target, metadata, siteUrl };
+}
+
+/** Render the crawler head without rendering the authoring document. */
+export function generateLinkPreviewHead(
+  input: LinkPreviewInput,
+  options: LinkPreviewOptions = {},
+): string {
+  const { metadata } = resolveLinkPreviewMetadata(input, options);
+  return renderToStaticMarkup(h(LinkPreviewHead, { metadata }));
+}
+
+export function generateLinkPreview(
+  input: LinkPreviewInput,
+  options: LinkPreviewOptions = {},
+): GeneratedLinkPreview {
+  const { target, metadata, siteUrl } = resolveLinkPreviewMetadata(
+    input,
+    options,
+  );
+  const head = h(LinkPreviewHead, { metadata });
   const previewIconSrc = options.previewIconSrc?.(target);
   return {
     target,
     metadata,
-    headHtml: renderToStaticMarkup(h(LinkPreviewHead, { metadata })),
+    headHtml: renderToStaticMarkup(head),
     documentHtml:
       "<!doctype html>" +
       renderToStaticMarkup(
         h(LinkPreviewDocument, {
           metadata,
-          head: h(LinkPreviewHead, { metadata }),
+          head,
           localIcon: previewIconSrc
             ? {
                 url: publicUrl(DEFAULT_LINK_PREVIEW_ICON, siteUrl),

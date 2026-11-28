@@ -1,6 +1,6 @@
 import type { SVGProps } from "react";
 
-/** The crest from public/icon.png, centered in a square viewBox. */
+/** The Tribes 2 crest, centered in a square viewBox. */
 export function Tribes2Icon(props: SVGProps<SVGSVGElement>) {
   return (
     <svg

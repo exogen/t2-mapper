@@ -8,7 +8,7 @@ import { isDiscordId, type AccountPublicProfile } from "./accountTypes.js";
 import type { ClipView } from "./clipTypes.js";
 import { isPublishedDemoKey } from "./demoKeys.js";
 import type { DemoMetadata } from "./demoMetadata.js";
-import { generateLinkPreview } from "./linkPreview.js";
+import { generateLinkPreviewHead } from "./linkPreview.js";
 import {
   linkPreviewUrl,
   resolveLinkPreviewTarget,
@@ -70,10 +70,10 @@ export function createLinkPreviewHttpHandler(options: LinkPreviewHttpOptions) {
     if (target.kind === "demo") {
       const demo = await options.readDemo(target.demo, signal);
       if (!demo) return undefined;
-      return generateLinkPreview(
+      return generateLinkPreviewHead(
         { kind: "demo", demo, reference: target.demo },
         rendering,
-      ).headHtml;
+      );
     }
     const clip = await options.readClip(target.clipId, signal);
     if (!clip || clip.state !== "ready") return undefined;
@@ -81,8 +81,7 @@ export function createLinkPreviewHttpHandler(options: LinkPreviewHttpOptions) {
     const demo = await options.readDemo(clip.sourceDemo, signal, {
       sourceVerified: true,
     });
-    return generateLinkPreview({ kind: "clip", clip, demo }, rendering)
-      .headHtml;
+    return generateLinkPreviewHead({ kind: "clip", clip, demo }, rendering);
   }
 
   async function renderRecording(target: RecordingTarget) {
@@ -151,10 +150,10 @@ export function createLinkPreviewHttpHandler(options: LinkPreviewHttpOptions) {
             : candidate.name === reference.name,
         );
         if (!server) return undefined;
-        return generateLinkPreview(
+        return generateLinkPreviewHead(
           { kind: "server", server, reference },
           rendering,
-        ).headHtml;
+        );
       }
       case "profile": {
         const { userId } = target;
@@ -165,7 +164,7 @@ export function createLinkPreviewHttpHandler(options: LinkPreviewHttpOptions) {
         profileCache.delete(userId);
         const profile = options.readProfile(userId);
         if (!profile) return undefined;
-        const { headHtml } = generateLinkPreview(
+        const headHtml = generateLinkPreviewHead(
           { kind: "profile", ...profile },
           rendering,
         );

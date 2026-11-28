@@ -1,4 +1,4 @@
-# <img src="./public/icon.png" alt="T2" width="20" /> MapGenius&trade;
+<h1><img valign="middle" src="./public/icon-192.png" alt="" width="48" /> MapGenius&trade;</h1>
 
 ## Tribes 2 in your web browser.
 
@@ -33,48 +33,7 @@ MapGenius renders Tribes 2 the way the game does, straight from the original gam
 
 Click the view to capture the mouse; <kbd>Esc</kbd> releases it.
 
-### Camera
-
-| Key                                                 | Action                            |
-| --------------------------------------------------- | --------------------------------- |
-| <kbd>W</kbd> <kbd>A</kbd> <kbd>S</kbd> <kbd>D</kbd> | Fly forward / left / back / right |
-| <kbd>E</kbd> / <kbd>Q</kbd>                         | Up / down                         |
-| Mouse, drag, or arrow keys                          | Look around                       |
-| Scroll wheel                                        | Adjust speed                      |
-| <kbd>1</kbd>–<kbd>9</kbd>                           | Observer cameras (maps)           |
-
-### Demo playback
-
-| Key                         | Action                                    |
-| --------------------------- | ----------------------------------------- |
-| <kbd>Space</kbd>            | Play / pause                              |
-| <kbd>[</kbd> / <kbd>]</kbd> | Seek back / forward (hold Shift for more) |
-| <kbd>,</kbd> / <kbd>.</kbd> | Slower / faster                           |
-
-### Demos and live games
-
-| Key                                          | Action                                                                  |
-| -------------------------------------------- | ----------------------------------------------------------------------- |
-| <kbd>F</kbd>                                 | Switch between free-fly and follow                                      |
-| <kbd>N</kbd> / <kbd>Shift</kbd>+<kbd>N</kbd> | Next / previous player                                                  |
-| Left / right click                           | Next / previous player (mouse captured, with **Enable click to cycle**) |
-| <kbd>Tab</kbd>                               | Third / first person                                                    |
-| <kbd>Shift</kbd>+<kbd>↑</kbd>                | Keep the camera behind the player                                       |
-| <kbd>T</kbd>                                 | Find a player or flag to follow                                         |
-| <kbd>0</kbd>–<kbd>9</kbd>                    | Quick cams (<kbd>1</kbd>/<kbd>2</kbd> follow the flags)                 |
-| <kbd>Shift</kbd>+<kbd>0</kbd>–<kbd>9</kbd>   | Save a quick cam                                                        |
-| <kbd>F2</kbd>                                | Score screen                                                            |
-| <kbd>F</kbd> or <kbd>Esc</kbd>               | Take control back from the auto-director                                |
-
-### Command circuit
-
-| Key                                                         | Action                        |
-| ----------------------------------------------------------- | ----------------------------- |
-| <kbd>C</kbd>                                                | Open / close                  |
-| <kbd>W</kbd> <kbd>A</kbd> <kbd>S</kbd> <kbd>D</kbd> or drag | Pan                           |
-| Scroll wheel or pinch                                       | Zoom                          |
-| <kbd>F</kbd>                                                | Follow / pan (demos and live) |
-| <kbd>Esc</kbd>                                              | Close                         |
+Press `?` in the app to view keyboard and mouse shortcuts.
 
 ### Server admin chat commands
 

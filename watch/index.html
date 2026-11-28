@@ -4,6 +4,9 @@
     <meta charset="utf-8" />
     <title>MapGenius – Spectate live Tribes 2 servers</title>
     <meta name="robots" content="noindex" />
+    <link rel="icon" type="image/png" sizes="64x64" href="/icon.png" />
+    <link rel="icon" sizes="16x16 32x32" href="/favicon.ico" />
+    <link rel="apple-touch-icon" sizes="180x180" href="/apple-touch-icon.png" />
     <script>
       // The /watch page merged into the main app: spectating is
       // ?mode=live, and the old ?mode=command view param is now ?view=cc.
@@ -14,13 +17,13 @@
         params.set("view", "cc");
       }
       params.set("mode", "live");
-      location.replace("/?" + params.toString() + location.hash);
+      location.replace("%BASE_URL%?" + params.toString() + location.hash);
     </script>
   </head>
   <body>
     <p>
       This page has moved to
-      <a href="/?mode=live">the main app</a>.
+      <a href="%BASE_URL%?mode=live">the main app</a>.
     </p>
   </body>
 </html>

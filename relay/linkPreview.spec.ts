@@ -1,7 +1,11 @@
 import { describe, expect, it } from "vitest";
 import type { AccountPublicProfile } from "./accountTypes";
 import type { DemoMetadata } from "./demoMetadata";
-import { generateLinkPreview, type LinkPreviewInput } from "./linkPreview";
+import {
+  generateLinkPreview,
+  generateLinkPreviewHead,
+  type LinkPreviewInput,
+} from "./linkPreview";
 
 const demo: DemoMetadata = {
   filename: "users/12345678901234567/match #1.rec",
@@ -387,18 +391,27 @@ describe("generateLinkPreview", () => {
       "Explore maps, watch demos, and spectate live on MapGenius.",
     );
     expect(metadata.type).toBe("website");
+    expect(metadata.image).toMatchObject({
+      url: "https://play.tribes2.online/icon-512.png",
+      width: 512,
+      height: 512,
+      type: "image/png",
+    });
+    expect(metadata.twitterCard).toBeUndefined();
   });
 
   it("uses the local icon in the simulation and the public icon in metadata", () => {
-    const { headHtml, documentHtml } = generateLinkPreview(
-      { kind: "page", page: "home" },
-      { ...options, previewIconSrc: () => "../preview-assets/icon-512.png" },
-    );
+    const input = { kind: "page", page: "home" } as const;
+    const { headHtml, documentHtml } = generateLinkPreview(input, {
+      ...options,
+      previewIconSrc: () => "../preview-assets/icon-512.png",
+    });
 
     expect(headHtml).toContain(
       'property="og:image" content="https://play.example.com/subdir/icon-512.png"',
     );
     expect(headHtml).not.toContain("preview-assets");
+    expect(generateLinkPreviewHead(input, options)).toBe(headHtml);
     expect(documentHtml).toContain(
       'class="discord-thumbnail" src="../preview-assets/icon-512.png"',
     );

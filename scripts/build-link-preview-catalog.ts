@@ -2,7 +2,7 @@ import { mkdir, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { parseArgs } from "node:util";
 import {
-  generateLinkPreview,
+  generateLinkPreviewHead,
   type LinkPreviewInput,
 } from "../relay/linkPreview.js";
 import { linkPreviewCatalogPath } from "../relay/linkPreviewKey.js";
@@ -46,7 +46,7 @@ async function main() {
   const output = values.out ?? "docs";
   const siteUrl = process.env.LINK_PREVIEW_SITE_URL?.trim() || undefined;
   await concurrent(inputs, 8, async (input) => {
-    const { headHtml } = generateLinkPreview(input, {
+    const headHtml = generateLinkPreviewHead(input, {
       siteUrl,
       missionDisplayName: linkPreviewMissionDisplayName,
       missionImage: linkPreviewMissionImage,
