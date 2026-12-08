@@ -2,11 +2,16 @@ import { beforeEach, expect, it, vi } from "vitest";
 import { LUT3DEffect, type Effect } from "postprocessing";
 import {
   Data3DTexture,
+  NoToneMapping,
+  NeutralToneMapping,
   PerspectiveCamera,
   Scene,
   type WebGLRenderer,
 } from "three";
-import { createClipGraphicsEffectsStore } from "../state/graphicsEffectsStore";
+import {
+  captureClipGraphicsEffects,
+  createClipGraphicsEffectsStore,
+} from "../state/graphicsEffectsStore";
 import { readResourceMetrics } from "../diagnostics/resourceMetricRegistry";
 import { EffectPipelineOwner } from "./effectPipelineOwner";
 import { createGamePostProcessing } from "./gamePostProcessing";
@@ -81,6 +86,72 @@ function deferred<T>() {
   });
   return { promise, resolve, reject };
 }
+
+it("renders clip exposure and tone mapping without a composer and restores renderer settings", () => {
+  const snapshot = {
+    intensity: {},
+    toneMapping: "neutral",
+    adjustments: { exposure: -1 },
+  } as const;
+  const store = createClipGraphicsEffectsStore(snapshot);
+  expect(captureClipGraphicsEffects(store.getState())).toEqual(snapshot);
+  const renderer = rendererFixture();
+  renderer.toneMapping = NoToneMapping;
+  renderer.toneMappingExposure = 1;
+  vi.mocked(renderer.render).mockImplementation(() => {
+    expect(renderer.toneMapping).toBe(NeutralToneMapping);
+    expect(renderer.toneMappingExposure).toBe(0.5);
+  });
+  const load = vi.fn();
+  const controller = new CanvasEffectsController(
+    renderer,
+    new Scene(),
+    vi.fn(),
+    load,
+  );
+  controller.setStore(store);
+  expect(controller.render(new PerspectiveCamera(), 0.016)).toBe(true);
+  expect(store.getState().awaitingFirstFrame).toBe(false);
+  expect(load).not.toHaveBeenCalled();
+  expect(renderer.toneMapping).toBe(NoToneMapping);
+  expect(renderer.toneMappingExposure).toBe(1);
+  store.setState({ enabled: false });
+  expect(controller.render(new PerspectiveCamera(), 0.016)).toBe(false);
+  controller.dispose();
+});
+
+it("reuses the manual grade while dragging, ahead of the LUT and after bloom", async () => {
+  const store = createClipGraphicsEffectsStore({
+    intensity: { bloom: 0.6 },
+    adjustments: { gamma: 1.2 },
+    grade: { name: "NightLUT", intensity: 1 },
+  });
+  const camera = new PerspectiveCamera();
+  const renderer = rendererFixture();
+  const lut = new Data3DTexture(new Uint8Array(32), 2, 2, 2);
+  const pipeline = createGamePostProcessing(
+    renderer,
+    new Scene(),
+    camera,
+    store,
+    async () => lut,
+  );
+  const draw = () => pipeline.render(camera, 0.016, store.getState());
+  expect(draw()).toBe(true);
+  await Promise.resolve();
+  draw();
+  const pass = fixture.composers[0].passes.at(-1)!;
+  expect(pass.stages?.map((stage) => stage.name)).toEqual([
+    "BloomEffect",
+    "ColorAdjustments",
+    "LUT3DEffect",
+  ]);
+  store.setState({ adjustments: { gamma: 2 } });
+  draw();
+  expect(fixture.composers[0].passes.at(-1)).toBe(pass);
+  expect(pass.stages![1].uniforms.get("levels")!.value.z).toBe(0.5);
+  pipeline.dispose();
+});
 
 it("releases composed targets and capture texture on master-off while preserving settings", () => {
   const store = createClipGraphicsEffectsStore({

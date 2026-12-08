@@ -36,44 +36,48 @@ export interface SkyFogBands {
 /** The engine's fixed fade-band height (0x795b60 = 60.0). */
 const MIN_BAND_HEIGHT = 60;
 
-// Single-entry memo: the sky materials and cloud layers all compute the
-// bands each frame with identical inputs (fogVolumes is a stable array
-// ref per fog state), so repeat calls within a frame are cache hits.
-let memoVis = NaN;
-let memoVolumes: readonly SkyFogVolumeLike[] | null = null;
-let memoCamHeight = NaN;
-let memoPercentage = NaN;
-let memoResult: SkyFogBands | null = null;
+// The dome and on-screen cloud layers share the viewer's band calculation.
+export const computeSkyFogBands = createSkyFogBandCache();
 
-/**
- * Mirror of Sky::calcPoints (0x5ad030) + the depth<=0 shortcut in
- * renderSkyBox. cameraHeight is world up-axis (Torque z = our y).
- * The returned object may be memo-shared — callers must not mutate it.
- */
-export function computeSkyFogBands(
-  visibleDistance: number,
-  fogVolumes: readonly SkyFogVolumeLike[],
-  cameraHeight: number,
-): SkyFogBands {
-  // Storms animate the first active band's density in place.
-  const percentage =
-    fogVolumes.find((volume) => volume.visibleDistance > 0)?.percentage ?? 1;
-  if (
-    memoResult !== null &&
-    visibleDistance === memoVis &&
-    fogVolumes === memoVolumes &&
-    cameraHeight === memoCamHeight &&
-    percentage === memoPercentage
-  ) {
-    return memoResult;
-  }
-  const result = calcBands(visibleDistance, fogVolumes, cameraHeight);
-  memoVis = visibleDistance;
-  memoVolumes = fogVolumes;
-  memoCamHeight = cameraHeight;
-  memoPercentage = percentage;
-  memoResult = result;
-  return result;
+/** Water reflections see the bands from the surface. Each pool can retain its
+ * fixed-height result while the viewer moves or storm density changes. */
+export function createSkyFogBandCache() {
+  let memoVis = NaN;
+  let memoVolumes: readonly SkyFogVolumeLike[] | null = null;
+  let memoCamHeight = NaN;
+  let memoPercentage = NaN;
+  let memoResult: SkyFogBands | null = null;
+
+  /**
+   * Mirror of Sky::calcPoints (0x5ad030) + the depth<=0 shortcut in
+   * renderSkyBox. cameraHeight is world up-axis (Torque z = our y).
+   * The returned object may be memo-shared — callers must not mutate it.
+   */
+  return function computeBands(
+    visibleDistance: number,
+    fogVolumes: readonly SkyFogVolumeLike[],
+    cameraHeight: number,
+  ): SkyFogBands {
+    // Storms animate the first active band's density in place.
+    const percentage =
+      fogVolumes.find((volume) => volume.visibleDistance > 0)?.percentage ?? 1;
+    if (
+      memoResult !== null &&
+      visibleDistance === memoVis &&
+      fogVolumes === memoVolumes &&
+      cameraHeight === memoCamHeight &&
+      percentage === memoPercentage
+    ) {
+      return memoResult;
+    }
+    const result = calcBands(visibleDistance, fogVolumes, cameraHeight);
+    memoVis = visibleDistance;
+    memoVolumes = fogVolumes;
+    memoCamHeight = cameraHeight;
+    memoPercentage = percentage;
+    memoResult = result;
+    return result;
+  };
 }
 
 function calcBands(

@@ -5,7 +5,7 @@ import {
   registerInteriorCollider,
 } from "./collision/worldCollision";
 import { createInteriorSunOccluder } from "./terrainInteriorShadow";
-import { bakeTerrainLightmap } from "./terrainLightmap";
+import { bakeTerrainLightmap, prepareTerrainLightmap } from "./terrainLightmap";
 import {
   LIGHTMAP_SIZE,
   LIGHTMAP_TEXELS_PER_SQUARE,
@@ -14,9 +14,14 @@ import {
 
 /** Run a bake to completion and return its texture. */
 function runBake(
-  ...args: Parameters<typeof bakeTerrainLightmap>
+  heightMap: Uint16Array,
+  direction: Vector3,
+  squareSize: number,
+  origin: Parameters<typeof bakeTerrainLightmap>[1],
+  occlusion?: Parameters<typeof bakeTerrainLightmap>[2],
 ): ReturnType<typeof bakeTerrainLightmap>["texture"] {
-  const bake = bakeTerrainLightmap(...args);
+  const source = prepareTerrainLightmap(heightMap, direction, squareSize);
+  const bake = bakeTerrainLightmap(source, origin, occlusion);
   while (!bake.step(1000));
   return bake.texture;
 }
@@ -172,6 +177,31 @@ describe("generateTerrainLightmap", () => {
     // scales with LIGHTMAP_TEXELS_PER_SQUARE; the floor stays valid at any
     // resolution this project would use.
     expect(partial).toBeGreaterThanOrEqual(10);
+  });
+
+  it("rebakes changed building shadows without sharing the mutable texture", () => {
+    const source = prepareTerrainLightmap(
+      flatHeightMap(100),
+      SUN_DIRECTION,
+      SQUARE_SIZE,
+    );
+    const clear = bakeTerrainLightmap(source, ORIGIN);
+    while (!clear.step(1000));
+    registerInteriorCollider("hut", [interiorBox(new Vector3(0, 120, 0), 40)]);
+    const withBuilding = bakeTerrainLightmap(
+      source,
+      ORIGIN,
+      createInteriorSunOccluder(towardSun()),
+    );
+    while (!withBuilding.step(1000));
+    expect(
+      texelAt(clear.texture.image.data as Uint8Array, 25, 25),
+    ).toBeGreaterThan(0);
+    expect(texelAt(withBuilding.texture.image.data as Uint8Array, 25, 25)).toBe(
+      0,
+    );
+    clear.texture.dispose();
+    withBuilding.texture.dispose();
   });
 
   it("bakes a whole map with buildings inside a sane time budget", () => {

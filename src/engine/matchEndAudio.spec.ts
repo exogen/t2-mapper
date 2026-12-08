@@ -131,10 +131,10 @@ vi.mock("../state/settingsStore", () => ({
     getState: () => ({
       audioEnabled: test.audioEnabled,
       animationEnabled: true,
+      access: { canShowDebugVisuals: false },
     }),
     subscribe: () => () => {},
   },
-  selectDebugMode: () => false,
 }));
 vi.mock("../state/engineStore", () => ({
   engineStore: {

@@ -63,6 +63,7 @@ export function installProjectiles(engine: GameEngine): () => void {
               return view?.root.parent ? view : undefined;
             },
             engine.assetLoadingManager,
+            engine,
           );
           const pool = new ProjectilePool(
             root,

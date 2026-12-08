@@ -22,6 +22,12 @@ import type { Box3 } from "three";
 import { collisionState } from "./collisionContext";
 import type { Vec3 } from "./terrainCollision";
 
+/** Torque gravity waves in world metres, shared by submersion and rendering. */
+export const WATER_WAVE_FREQUENCY = 0.05;
+export const WATER_WAVE_SCALE = 0.25;
+/** Native horizontal period of the fluid region, in world metres. */
+export const WATER_REPEAT = 2048;
+
 /** WaterBlock::EWaterType — 0-3 are water, 4-6 lava, 7 quicksand. */
 export const LIQUID_TYPES: Record<string, number> = {
   water: 0,
@@ -107,6 +113,10 @@ export function setWaterTime(seconds: number): void {
   collisionState().waterTime = seconds;
 }
 
+export function getWaterTime(): number {
+  return collisionState().waterTime;
+}
+
 /**
  * Whether a body's fluid region covers this column.
  *
@@ -115,7 +125,7 @@ export function setWaterTime(seconds: number): void {
  * test the block extent rather than the engine's 64-unit accept-bit
  * mask, a sub-block-granularity difference at the water's edges.
  */
-function coversColumn(
+export function coversColumn(
   info: WaterInfo,
   torqueX: number,
   torqueY: number,
@@ -129,28 +139,35 @@ function coversColumn(
 function surfaceAt(info: WaterInfo, torqueX: number, torqueY: number): number {
   const { waterTime } = collisionState();
   const wave =
-    (Math.sin(torqueY * 0.05 + waterTime) +
-      Math.sin(torqueX * 0.05 + waterTime)) *
+    (Math.sin(torqueY * WATER_WAVE_FREQUENCY + waterTime) +
+      Math.sin(torqueX * WATER_WAVE_FREQUENCY + waterTime)) *
     info.waveMagnitude *
-    0.25;
+    WATER_WAVE_SCALE;
   return info.surfaceZ + wave;
 }
 
 /**
- * The still surface height at a column, or null if no body covers it.
+ * The topmost liquid body at a column, or null if no body covers it.
  *
  * Where bodies overlap the HIGHEST wins: something falling from above
  * meets the topmost surface first. On BeachBlitz that correctly picks
  * the ocean at z=148 over the map-wide lava at z=-990, which a
  * last-one-wins registry could get backwards.
  */
-export function waterLevelAt(torqueX: number, torqueY: number): number | null {
-  let best: number | null = null;
+export function waterSurfaceBodyAt(
+  torqueX: number,
+  torqueY: number,
+): WaterInfo | null {
+  let best: WaterInfo | null = null;
   for (const info of collisionState().water.values()) {
     if (!coversColumn(info, torqueX, torqueY)) continue;
-    if (best == null || info.surfaceZ > best) best = info.surfaceZ;
+    if (best == null || info.surfaceZ > best.surfaceZ) best = info;
   }
   return best;
+}
+
+export function waterLevelAt(torqueX: number, torqueY: number): number | null {
+  return waterSurfaceBodyAt(torqueX, torqueY)?.surfaceZ ?? null;
 }
 
 /** ShapeBase's liquid coverage test (005ea3f0 / 005ea600). An object with

@@ -48,14 +48,30 @@ const rewritten = new Map<string, string>();
 export function lightsFragmentBeginByType({
   directional = "RE_Direct",
   punctual = "RE_Direct",
+  groundReceiver = false,
 }: {
   directional?: string;
   punctual?: string;
+  groundReceiver?: boolean;
 }): string {
-  const key = `${directional}|${punctual}`;
+  const key = `${directional}|${punctual}|${groundReceiver}`;
   const cached = rewritten.get(key);
   if (cached !== undefined) return cached;
   let source = ShaderChunk.lights_fragment_begin;
+  if (groundReceiver) {
+    // The heightfield already offsets its caster depth by slope, and ground
+    // cover only receives shadows. Offsetting these receivers a second time
+    // lets sunlight in between the ground and an overhanging rock.
+    const load = "sunLightShadow = sunLightShadows[ i ];";
+    if (!source.includes(load))
+      throw new Error("lights_fragment_begin: no cascaded sun shadow lookup");
+    source = source.replace(
+      load,
+      `${load}
+      sunLightShadow.shadowNormalBias = 0.0;
+      sunLightShadow.shadowBias = 0.0;`,
+    );
+  }
   if (punctual !== "RE_Direct") {
     source = renameCallsIn(
       source,

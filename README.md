@@ -10,24 +10,17 @@ MapGenius renders Tribes 2 the way the game does, straight from the original gam
 
 ## Features
 
-- **Maps** – Fly around every stock and community mission, use its observer
-  cameras, take camera tours of its flags, stations, generators and turrets,
-  or open the command circuit map.
+- **Maps** – Fly around every stock and community mission, including generated
+  tours of their features.
 - **Demos** – Play `.rec` recordings: drop in a file, pick a published demo,
-  or open one from TribesForever. Seek, change speed, and jump to match events
-  on the timeline.
-- **Live games** – Browse servers and spectate (or join) live matches from the
-  browser, with chat.
+  or open one from other sources like TribesForever.
+- **Live games** – Browse servers and spectate live matches from the browser.
 - **Follow the action** – Follow any player or flag in third or first person,
-  save quick cams, check the score screen, or let the auto-director pick the
-  shots. Some demos come with commentary.
-- **Shareable links** – Links carry the demo, the time and the camera:
-  `?demo=<filename>&t=60`, or `?demo=tribesforever:22945` for a TribesForever
-  demo.
+  save quick cams, check the score screen, or let CastGenius automatically
+  choose shots. Some demos come with commentary.
 - **Recording** – Watched servers are recorded and published as demos.
-- **Discord login** – Sign in with your Discord account.
-- **Heatmaps** (experimental) – Add `?features=stats`, load a demo, and pick a
-  player in the **Stats** panel.
+- **Discord login** – Sign in with your Discord account to upload demos and
+  create clips.
 
 ## Controls
 
@@ -52,11 +45,13 @@ Settings reset when the map changes.
 
 The app loads the real Tribes 2 assets – DTS shapes, DIF interiors, terrain,
 textures, sounds and mission files – directly from the game's extracted VL2
-archives in `docs/base`, with no conversion step. Its rendering, animation
-and game behavior are reproduced from the original engine, checked against
-the Tribes 2 executable. Missions and their scripts run through a TorqueScript
-transpiler and runtime, and demos are replayed by decoding the game's own
-network stream, so recordings and live games share one playback engine.
+archives in `docs/base`. Some assets also have optional format conversions
+that compress better or load more efficiently on the GPU.
+
+Rendering, animation and game behavior are checked against the Tribes 2
+executable. Missions and their scripts run through a TorqueScript transpiler
+and runtime. Demos and live games share a playback engine that decodes the
+game's network stream.
 
 Browsers can't talk to game servers over UDP, so a Node relay server
 (`relay/`) does it for them: it queries the master server, authenticates

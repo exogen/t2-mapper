@@ -143,6 +143,12 @@ describe("probeShapeLighting", () => {
     expect(out.color.r).toBeCloseTo(0.8);
     expect(out.color.g).toBeCloseTo(0.7);
     expect(out.color.b).toBeCloseTo(0.6);
+    probeShapeLighting([0, 0, 10], out, true);
+    expect(out.mode).toBe(0);
+    floor.material.surfaceFlags = 0;
+    probeShapeLighting([0, 0, 10], out, true);
+    expect(out.mode).toBe(1);
+    expect(out.color.r).toBe(0);
   });
 
   it("lights white under a roof whose floor has no lightmap", () => {

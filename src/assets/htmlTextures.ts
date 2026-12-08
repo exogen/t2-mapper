@@ -1,11 +1,14 @@
-import { Texture } from "three";
+import { Texture, type WebGLRenderer } from "three";
 import { estimateDecodedImageBytes } from "../diagnostics/resourceEstimates";
 import { registerMetricSource } from "../diagnostics/resourceMetricRegistry";
+import { surfaceImageFallback } from "../loaders";
+import { isKtx2TextureUrl } from "../textureUtils";
 import type { AssetLoadPriority } from "./assetLoadQueue";
 import {
   loadHtmlImage,
   loadQueuedImage,
   promoteQueuedImage,
+  retainKtx2ColorTexture,
 } from "./imageLoading";
 import { sharedSceneAssets, type SceneAssets } from "./sceneAssets";
 
@@ -62,7 +65,16 @@ export function retainHtmlTexture(url: string, assets: SceneAssets): boolean {
   return !!adoptHtmlTexture(url, assets);
 }
 
-/** Share view textures per URL with the original HTML decoder defaults.
+/** Reuse the texture selected by loadAssetTexture across texture scopes. */
+export function retainAssetTexture(url: string, assets: SceneAssets): boolean {
+  if (!isKtx2TextureUrl(url)) return retainHtmlTexture(url, assets);
+  const renderer = assets.currentRenderer?.();
+  if (renderer && retainKtx2ColorTexture(url, renderer, assets)) return true;
+  const fallback = surfaceImageFallback(url);
+  return !!fallback && retainHtmlTexture(fallback, assets);
+}
+
+/** Share raster view textures per URL with the original HTML decoder defaults.
  * Bitmap textures have independent source ownership and decoder semantics. */
 export function loadHtmlTexture(
   url: string,
@@ -80,12 +92,26 @@ export function loadHtmlTexture(
     };
     const { signal } = assets;
     const key = priority === "critical" ? undefined : {};
-    const promise = loadQueuedImage(url, () => loadHtmlImage(url, signal), {
-      signal,
-      onError: forget,
-      priority,
-      key,
-    })
+    const loadImage = (source: string) =>
+      loadQueuedImage(source, () => loadHtmlImage(source, signal), {
+        signal,
+        onError: forget,
+        priority,
+        key,
+      });
+    const image = isKtx2TextureUrl(url)
+      ? import("./compressedTextures")
+          .then(({ loadKtx2Canvas }) =>
+            loadKtx2Canvas(url, assets, priority, key),
+          )
+          .catch((error: unknown) => {
+            signal.throwIfAborted();
+            const fallback = surfaceImageFallback(url);
+            if (!fallback) throw error;
+            return loadImage(fallback);
+          })
+      : loadImage(url);
+    const promise = image
       .then((image) => {
         signal.throwIfAborted();
         const texture = new Texture(image);
@@ -113,4 +139,19 @@ export function loadHtmlTexture(
       promoteQueuedImage(entry.key, priority);
   }
   return entry.promise;
+}
+
+/** Let render-only consumers keep KTX2 data in a GPU-supported format. */
+export function loadAssetTexture(
+  url: string,
+  assets: SceneAssets = sharedSceneAssets,
+  priority: AssetLoadPriority = "demand",
+  renderer: WebGLRenderer | undefined = assets.currentRenderer?.(),
+): Promise<Texture> {
+  if (!isKtx2TextureUrl(url)) return loadHtmlTexture(url, assets, priority);
+  return import("./compressedTextures").then(({ loadKtx2ColorTexture }) =>
+    loadKtx2ColorTexture(url, renderer, assets, priority, (image) =>
+      loadHtmlTexture(image, assets, priority),
+    ),
+  );
 }

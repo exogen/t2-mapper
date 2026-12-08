@@ -154,3 +154,5 @@ docs/dev
 /demos/
 
 /build/
+
+__pycache__/

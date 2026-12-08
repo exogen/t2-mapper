@@ -1,13 +1,22 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
+  Frustum,
   Group,
+  Matrix4,
+  Mesh,
   Object3D,
+  OrthographicCamera,
   PerspectiveCamera,
   Scene,
   Sphere,
   Vector3,
 } from "three";
-import { DTSNode, DTSShape, setDTSCullCamera } from "./dtsModel";
+import {
+  DTSNode,
+  DTSShape,
+  setDTSCullCamera,
+  withDTSShadowCasters,
+} from "./dtsModel";
 import type { DTSShapeData } from "./dtsTypes";
 import { isShownInHierarchy, isVisibleInHierarchy } from "../objectUtils";
 
@@ -32,6 +41,23 @@ function renderPass(scene: Scene) {
   scene.updateMatrixWorld();
   setDTSCullCamera(null);
 }
+
+// One cascade from the light can see objects behind the main camera.
+const sunCamera = new OrthographicCamera(-5, 5, 5, -5, 0.1, 30);
+sunCamera.position.z = 20;
+sunCamera.updateMatrixWorld();
+const sunCull = {
+  frusta: [
+    new Frustum().setFromProjectionMatrix(
+      new Matrix4().multiplyMatrices(
+        sunCamera.projectionMatrix,
+        sunCamera.matrixWorldInverse,
+      ),
+    ),
+  ],
+  direction: new Vector3(0, 0, -1),
+  padding: 0,
+};
 
 /** A reach (a shadow, say) around this point on the view axis. */
 const reachAt = (z: number) => (_: unknown, target: Sphere) =>
@@ -161,6 +187,84 @@ describe("DTS shape frustum culling", () => {
     shape.position.set(0, 0, 10);
     vi.spyOn(shape, "update").mockImplementation(() => {});
     renderPass(scene);
+    expect(shape.visible).toBe(false);
+  });
+
+  it("keeps an off-camera caster posed and exposes it only during shadows", () => {
+    const { scene, shape, node } = shapeScene();
+    shape.position.z = 10;
+    shape.castsSunShadow = true;
+    renderPass(scene);
+    expect(shape.dormant).toBe(true);
+    shape.catchUpPose = () => node.position.setY(3);
+    const selectDetail = vi.spyOn(shape, "update").mockImplementation(() => {});
+
+    setDTSCullCamera(camera, sunCull);
+    scene.updateMatrixWorld();
+    expect(shape.visible).toBe(false);
+    expect(shape.dormant).toBe(false);
+    expect(worldY(node)).toBe(3);
+    expect(selectDetail).toHaveBeenCalledWith(camera);
+    withDTSShadowCasters(() => expect(isVisibleInHierarchy(node)).toBe(true));
+    expect(shape.visible).toBe(false);
+
+    shape.position.x = 12;
+    scene.updateMatrixWorld();
+    expect(shape.dormant).toBe(true);
+    withDTSShadowCasters(() => expect(isVisibleInHierarchy(node)).toBe(false));
+
+    shape.position.x = 0;
+    // Inside the shadow map, but with no receivers along the light ray.
+    setDTSCullCamera(camera, { ...sunCull, direction: new Vector3(0, 0, 1) });
+    scene.updateMatrixWorld();
+    expect(shape.dormant).toBe(true);
+
+    renderPass(scene);
+    expect(shape.dormant).toBe(true);
+  });
+
+  it("keeps a mounted caster visible in shadows through a culled carrier", () => {
+    const { scene, shape, node } = shapeScene();
+    shape.position.set(12, 0, 10);
+    shape.castsSunShadow = true;
+    const mounted = new DTSShape();
+    mounted.data = shape.data;
+    mounted.position.x = -12;
+    const carrierMesh = new Mesh();
+    const mountedMesh = new Mesh();
+    carrierMesh.castShadow = mountedMesh.castShadow = true;
+    node.add(carrierMesh);
+    mounted.add(mountedMesh);
+    node.add(mounted);
+    shape.keepMountCurrent(mounted);
+    vi.spyOn(mounted, "update").mockImplementation(() => {});
+
+    setDTSCullCamera(camera, sunCull);
+    scene.updateMatrixWorld();
+    expect(shape.dormant).toBe(true);
+    expect(mounted.dormant).toBe(false);
+    expect(isVisibleInHierarchy(mounted)).toBe(false);
+    withDTSShadowCasters(() => {
+      expect(isVisibleInHierarchy(mounted)).toBe(true);
+      expect(mountedMesh.castShadow).toBe(true);
+      expect(carrierMesh.castShadow).toBe(false);
+    });
+    expect(isVisibleInHierarchy(mounted)).toBe(false);
+    expect(carrierMesh.castShadow).toBe(true);
+  });
+
+  it("keeps an explicitly hidden caster hidden in shadows", () => {
+    const { scene, shape } = shapeScene();
+    shape.position.z = 10;
+    shape.castsSunShadow = true;
+    shape.visible = false;
+    vi.spyOn(shape, "update").mockImplementation(() => {});
+
+    setDTSCullCamera(camera, sunCull);
+    scene.updateMatrixWorld();
+    withDTSShadowCasters(() => expect(shape.visible).toBe(false));
+    shape.position.z = -10;
+    scene.updateMatrixWorld();
     expect(shape.visible).toBe(false);
   });
 

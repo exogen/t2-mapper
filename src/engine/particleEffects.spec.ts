@@ -35,13 +35,12 @@ const test = vi.hoisted(() => ({
 
 vi.mock("../state/settingsStore", () => ({
   settingsStore: {
-    getState: () => ({ debugMode: test.debugMode, audioEnabled: false }),
+    getState: particleSettings,
     subscribe: (listener: (state: unknown) => void) => {
       test.listeners.add(listener);
       return () => test.listeners.delete(listener);
     },
   },
-  selectDebugMode: (state: { debugMode: boolean }) => state.debugMode,
 }));
 vi.mock("./audioGraph", () => ({ getAudioGraph: () => ({}) }));
 vi.mock("./soundEffects", () => ({}));
@@ -123,10 +122,17 @@ function frame(elapsedSec = test.delta) {
   });
 }
 
+function particleSettings() {
+  return {
+    debugMode: test.debugMode,
+    audioEnabled: false,
+    access: { canShowDebugVisuals: true },
+  };
+}
+
 function setDebugMode(debugMode: boolean) {
   test.debugMode = debugMode;
-  for (const listener of test.listeners)
-    listener({ debugMode, audioEnabled: false });
+  for (const listener of test.listeners) listener(particleSettings());
 }
 
 function unmount() {
@@ -204,7 +210,11 @@ it("counts owned particle arrays without shared quad data, then unregisters on d
   const geometry = particles.geometry;
   const bytes = Object.entries(geometry.attributes)
     .filter(([name]) => name !== "quadCorner")
-    .reduce((total, [, attribute]) => total + attribute.array.byteLength, 0);
+    .reduce(
+      (total, [, a]) =>
+        total + a.count * a.itemSize * Float32Array.BYTES_PER_ELEMENT,
+      0,
+    );
   const metrics = readResourceMetrics();
   expect(metrics).toMatchObject({
     "streamParticleEffects.activeEmitters": 1,

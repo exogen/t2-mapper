@@ -1,11 +1,14 @@
 import type { LightningStrike } from "../weather/types";
+import { LIGHTNING_SCORCH_LIFETIME } from "../weather/lightning";
 
 /** Viewer seek-input retention, not a native sound-distance cull. Native
  * thunder is unpositioned; the renderer keeps an already scheduled sound
  * independently. Keep at least 30 seconds of thunder inputs to rebuild
  * nearby delayed sounds after seeks, extended for authored long ranges. */
 export function lightningRetention(event: LightningStrike): number {
-  if (!event.config.thunderSounds.length) return 1.6;
+  // Surface classification happens at render time. Even a silent event can
+  // leave visible terrain damage across a seek.
+  if (!event.config.thunderSounds.length) return LIGHTNING_SCORCH_LIFETIME;
   const distance = Math.max(
     0,
     ...event.config.thunderSounds.map((sound) => sound.maxDist),

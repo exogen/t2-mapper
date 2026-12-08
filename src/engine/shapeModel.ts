@@ -9,7 +9,7 @@ import {
   type AnimationAction,
   type Object3D,
 } from "three";
-import { getDTSCollisionMeshes } from "../dts/dtsCollision";
+import { getShapeCollisionMeshes } from "../dts/dtsCollision";
 import type { DTSModel, DTSShape } from "../dts/dtsModel";
 import { DTSAnimationMixer } from "../dts/dtsAnimationMixer";
 import {
@@ -38,7 +38,8 @@ import {
 } from "../state/engineStore";
 import { gameEntityStore } from "../state/gameEntityStore";
 import { streamClock } from "../state/streamPlaybackStore";
-import { selectDebugMode, settingsStore } from "../state/settingsStore";
+import { selectDebugMode } from "../graphicsSettings";
+import { settingsStore } from "../state/settingsStore";
 import type { GameEntity } from "../state/gameEntityTypes";
 import type { TorqueObject, TorqueRuntime } from "../torqueScript";
 import {
@@ -72,6 +73,10 @@ import { createVehicleJets } from "./vehicleJets";
 import { createDebugBounds, showWhileDebugTourTarget } from "./debugVisuals";
 import { combineCleanups, reaction, type Cleanup } from "./storeReaction";
 import { FramePriority } from "./framePriority";
+import {
+  bindShapeCompanionMaterials,
+  bindStaticMaterials,
+} from "./staticMaterials";
 import { createShapeInstance } from "./shapeInstance";
 import { WorldLabel } from "./worldLabel";
 import type { GameEngine } from "./gameEngine";
@@ -307,7 +312,7 @@ export function createShapeModel(
     if (type !== "Item") {
       registerPlayerShapeCollider(
         colliderId,
-        getDTSCollisionMeshes(
+        getShapeCollisionMeshes(
           clonedScene,
           type === "TSStatic" ? "TSStatic" : "ShapeBase",
           "collision",
@@ -840,6 +845,17 @@ export function createShapeModel(
   // The per-object lighting probe; its uniforms exist before the first
   // render, so the materials compile with them.
   const lightState = createShapeLightState(clonedScene, shapeName);
+  cleanups.push(
+    type === "TSStatic" || gltf.bakedTree
+      ? bindStaticMaterials(
+          engine,
+          clonedScene,
+          shapeName,
+          options.anisotropy,
+          gltf.bakedTree?.parts,
+        )
+      : bindShapeCompanionMaterials(engine, clonedScene),
+  );
   // Map mode has no stream entity; the mission object's class decides.
   const shadowCaster = createShadowCaster(
     clonedScene,
@@ -864,27 +880,38 @@ export function createShapeModel(
       registerEyeNode(entityId, findOwnNode(clonedScene, "eye"), clonedScene),
     );
 
+  // IFL lists can stream in after the model is attached. Use the DTS metadata
+  // as well as the resolved lists when deciding whether the clock is needed.
+  const animates =
+    mixer !== null ||
+    vehicleJets !== null ||
+    gltf.data.iflMaterials.length > 0 ||
+    clonedScene.imageAnimations.length > 0;
+  if (animates || imageState || itemLight) {
+    cleanups.push(
+      engine.scheduler.add(FramePriority.ShapeAnimation, ({ delta }) => {
+        const effects = imageState?.update();
+        if (animates) animate(delta);
+        if (effects && entityId) {
+          const owner = engine.entities.get(entityId);
+          const snapshot = engine.streamSnapshot.current;
+          const stream =
+            engineStore.getState().playback.recording?.streamingPlayback;
+          if (owner && snapshot && stream)
+            queueImageWeaponEffects(
+              engine.scheduler,
+              stream,
+              effects,
+              clonedScene,
+              owner.root,
+              snapshot,
+            );
+        }
+        updateItemLight();
+      }),
+    );
+  }
   cleanups.push(
-    engine.scheduler.add(FramePriority.ShapeAnimation, ({ delta }) => {
-      const effects = imageState?.update();
-      animate(delta);
-      if (effects && entityId) {
-        const owner = engine.entities.get(entityId);
-        const snapshot = engine.streamSnapshot.current;
-        const stream =
-          engineStore.getState().playback.recording?.streamingPlayback;
-        if (owner && snapshot && stream)
-          queueImageWeaponEffects(
-            engine.scheduler,
-            stream,
-            effects,
-            clonedScene,
-            owner.root,
-            snapshot,
-          );
-      }
-      updateItemLight();
-    }),
     engine.scheduler.add(FramePriority.PostCamera, (frame) => {
       fadeAndCloak(frame);
       updateShapeLighting(lightState, worldDeltaSec(frame.delta) * 1000);

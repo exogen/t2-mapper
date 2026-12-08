@@ -1,4 +1,4 @@
-import { guiTextureToUrl, RESOURCE_ROOT_URL } from "../loaders";
+import { exactResourceUrl, guiTextureToUrl } from "../loaders";
 import { findMissionInfo, getMissionList } from "../manifest";
 
 /**
@@ -8,7 +8,9 @@ import { findMissionInfo, getMissionList } from "../manifest";
  * manifest priority would serve the HD pack's 16:9 re-crop, which loses
  * the top/bottom bands.
  */
-export const TILE_FALLBACK_ART_URL = `${RESOURCE_ROOT_URL}@vl2/textures.vl2/textures/gui/bg_Hammers.png`;
+export const TILE_FALLBACK_ART_URL = exactResourceUrl(
+  "@vl2/textures.vl2/textures/gui/bg_Hammers.png",
+);
 
 /** Loading-screen fallbacks for renamed mission variants. */
 export const MISSION_ART_NAME_FALLBACKS: readonly RegExp[] = [

@@ -1,3 +1,4 @@
+import { isModernRendering } from "../graphicsSettings";
 import { engineStore } from "../state/engineStore";
 import { clearBrowserProjectileShapeAssets } from "../collision/projectileShapeAssets";
 import { installAudio } from "./audioSystem";
@@ -22,9 +23,10 @@ import { installKeyboardMouseInput } from "./keyboardMouseInput";
 import { installLightPool } from "./lightPool";
 import { installMissionCameras } from "./missionCameras";
 import { installSceneLighting } from "./sceneLighting";
-import { installShadowPool } from "./shadowPool";
+import { installSunShadowCasters, installShadowPool } from "./shadowPool";
 import { installTouchInput } from "./touchInput";
 import { installUnderwaterFilter } from "./underwaterFilter";
+import { installWaterClock } from "./waterView";
 import { installWorldLabels } from "./worldLabel";
 import { settingsStore } from "../state/settingsStore";
 import { installDirectorCamera } from "./directorCamera";
@@ -74,6 +76,7 @@ export function startEngineSystems(engine: GameEngine): () => void {
     engine.onSceneAssetsRelease(clearBrowserProjectileShapeAssets),
     // First: everything else reads the cameras.
     installCameraRig(engine),
+    installWaterClock(engine),
     installClipRecorder(engine),
     installEntityViews(engine),
     engine.ambientParticles.install(),
@@ -87,8 +90,16 @@ export function startEngineSystems(engine: GameEngine): () => void {
     installLightPool(engine),
     reaction(
       settingsStore,
-      (state) => state.shadowsEnabled,
-      (enabled) => (enabled ? installShadowPool(engine) : undefined),
+      (s) =>
+        !s.shadowsEnabled ? "off" : isModernRendering(s) ? "modern" : "classic",
+      (mode) => {
+        if (mode === "modern") return installSunShadowCasters(engine);
+        if (mode === "classic")
+          return combineCleanups(
+            installShadowPool(engine),
+            installSunShadowCasters(engine, false),
+          );
+      },
     ),
     installDTSRendering(engine),
     installUnderwaterFilter(engine),

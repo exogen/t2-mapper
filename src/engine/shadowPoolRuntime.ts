@@ -250,11 +250,24 @@ function castsSilhouette(mesh: Mesh, shape: DTSShape | undefined): boolean {
   );
 }
 
-function collectMeshes(node: Object3D, out: Mesh[], shape?: DTSShape): void {
+export function collectShadowMeshes(
+  node: Object3D,
+  out: Mesh[],
+  lightning = false,
+  shape?: DTSShape,
+): void {
   if (node instanceof DTSShape) shape = node;
-  if ((node as Mesh).isMesh && castsSilhouette(node as Mesh, shape))
-    out.push(node as Mesh);
-  for (const child of node.children) collectMeshes(child, out, shape);
+  const mesh = node as Mesh;
+  // castShadow is toggled by the renderer. This opt-out applies to every pass.
+  if (
+    mesh.isMesh &&
+    mesh.userData.castsShadow !== false &&
+    ((lightning && mesh.customDepthMaterial?.userData.lightningFoliage) ||
+      castsSilhouette(mesh, shape))
+  )
+    out.push(mesh);
+  for (const child of node.children)
+    collectShadowMeshes(child, out, lightning, shape);
 }
 
 function sameSources(proxies: ShadowProxy[], sources: Mesh[]): boolean {
@@ -473,7 +486,7 @@ export class ShadowPoolRuntime {
     }
     state.scannedAt = nowSec;
     const sources: Mesh[] = [];
-    collectMeshes(state.caster.root, sources);
+    collectShadowMeshes(state.caster.root, sources);
     const shapes = new Set<DTSShape>();
     state.caster.root.traverse((node) => {
       if (!(node instanceof DTSShape)) return;

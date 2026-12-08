@@ -22,6 +22,8 @@ export interface ShadowCaster {
   radius: number;
   /** false while mounted, cloaked, or otherwise shadowless this frame. */
   enabled: boolean;
+  /** Modern sun also includes opaque world props. */
+  castsSunShadow?: boolean;
   /** Object fade (mFadeVal), multiplied into the shadow. */
   alpha: number;
 }
@@ -102,16 +104,28 @@ export function createShadowCaster(
   return {
     update() {
       const entity = read();
-      caster.enabled =
+      const eligible =
         !!entity &&
-        castsProjectedShadow(entity.className) &&
         entity.mountObjectId == null &&
         !((entity.cloakLevel ?? 0) > 0);
+      caster.enabled = eligible && castsProjectedShadow(entity.className);
+      caster.castsSunShadow =
+        eligible &&
+        (caster.enabled ||
+          entity.className === "TSStatic" ||
+          entity.className === "StaticShape" ||
+          entity.className === "Turret" ||
+          entity.className === "Item");
       caster.alpha = entity?.fadeVal ?? 1;
+      if (root instanceof DTSShape)
+        root.castsSunShadow = caster.castsSunShadow && caster.alpha > 0;
     },
     dispose() {
       removeShadowCaster(caster);
-      if (root instanceof DTSShape) root.reachBounds = null;
+      if (root instanceof DTSShape) {
+        root.reachBounds = null;
+        root.castsSunShadow = false;
+      }
     },
   };
 }

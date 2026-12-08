@@ -1,5 +1,7 @@
 import { Vector4 } from "three";
 import { setDTSRenderSettings } from "../dts/dtsModel";
+import { shallow } from "zustand/shallow";
+import { selectTexturePreferences } from "../graphicsSettings";
 import { settingsStore } from "../state/settingsStore";
 import { FramePriority } from "./framePriority";
 import { combineCleanups, reaction } from "./storeReaction";
@@ -36,9 +38,10 @@ export function installDTSRendering(engine: GameEngine): () => void {
           const clear = () => instances?.pool.clear();
           const stopSceneRelease = engine.onSceneAssetsRelease(clear);
           const stopTextureChange = settingsStore.subscribe(
-            (state) => state.hdTexturesEnabled,
+            selectTexturePreferences,
             // Entity views refresh the shared texture owner first.
             () => instances?.pool.retireReleasedTextures(),
+            { equalityFn: shallow },
           );
           // Loaded on demand, like the rest of the shape pipeline. It wraps
           // the engine's render hooks, so it prepares after them and

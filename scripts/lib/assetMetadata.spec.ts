@@ -35,6 +35,18 @@ describe("contentTypeFor", () => {
     expect(contentTypeFor("v.glb")).toBe("model/gltf-binary");
   });
 
+  it.each([
+    ["textures/trees/bark.WebP", "image/webp"],
+    ["textures/terrain/ground.KTX", "image/ktx"],
+    ["@vl2/native.vl2/textures/@Ground.png/Ground.normal.ktx2", "image/ktx2"],
+    ["@vl2/native.vl2/shapes/@Tree.dts/Tree.render.json", "application/json"],
+  ])("sets the upload type for %s", (asset, type) => {
+    expect(metadataFor(asset)).toEqual({
+      contentType: type,
+      cacheControl: ASSET_CACHE_CONTROL,
+    });
+  });
+
   it("refuses to guess an extension it has never seen", () => {
     expect(contentTypeFor("mystery.qqq")).toBeUndefined();
     expect(metadataFor("mystery.qqq")).toBeUndefined();
@@ -85,6 +97,9 @@ describe("knownExtensions", () => {
       ".hfl",
       ".ifl",
       ".jpg",
+      ".json",
+      ".ktx",
+      ".ktx2",
       ".log",
       ".m4a",
       ".map",
@@ -95,6 +110,7 @@ describe("knownExtensions", () => {
       ".spn",
       ".ter",
       ".wav",
+      ".webp",
     ]) {
       expect(known, `${ext} must have a content type`).toContain(ext);
     }

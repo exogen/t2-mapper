@@ -56,6 +56,8 @@ export const effectLightUniforms = {
   effectLightFade: { value: new Float32Array(EFFECT_LIGHT_COUNT) },
   /** Torque light radius per slot; 0 = slot unused. */
   effectLightRadius: { value: new Float32Array(EFFECT_LIGHT_COUNT) },
+  /** Slots that illuminate the surface underneath the fog on baked materials. */
+  effectLightFogMask: { value: 0 },
   /** `special/lightFalloffMono`: radial ramp, ~0 at the edge, full at centre. */
   effectLightFalloff: { value: null as Texture | null },
 };
@@ -105,8 +107,7 @@ void RE_Direct_EffectLightIgnore( const in IncidentLight directLight, const in v
 `;
 
 /**
- * Declares the uniforms and `effectLightsSRGB(viewPosition)`: the summed
- * gamma-space contribution of every pooled light to the fragment's plane.
+ * Pooled light uniforms shared by the baked and physically lit receivers.
  */
 export const glslEffectLightUniforms = `
 #define EFFECT_LIGHT_COUNT ${EFFECT_LIGHT_COUNT}
@@ -119,10 +120,12 @@ uniform sampler2D effectLightFalloff;
 
 export const glslEffectLightsPars = `
 ${glslEffectLightUniforms}
-vec3 effectLightsSRGB(vec3 viewPosition) {
+uniform int effectLightFogMask;
+vec3 effectLightsSRGB(vec3 viewPosition, out vec3 foggedLight) {
   // The engine projects onto each triangle's own plane.
   vec3 planeNormal = normalize(cross(dFdx(viewPosition), dFdy(viewPosition)));
   vec3 sum = vec3(0.0);
+  foggedLight = vec3(0.0);
   for (int i = 0; i < EFFECT_LIGHT_COUNT; i++) {
     float radius = effectLightRadius[i];
     if (radius <= 0.0 || effectLightFade[i] <= 0.0) continue;
@@ -136,18 +139,18 @@ vec3 effectLightsSRGB(vec3 viewPosition) {
     float t = length(toFragment - planeNormal * alongNormal) / discRadius;
     if (t >= 1.0) continue;
     float falloff = texture2D(effectLightFalloff, vec2(0.5 + 0.5 * t, 0.5)).r;
-    sum += falloff * effectLightColor[i] * effectLightFade[i] * ((radius - planeDistance) / radius);
+    vec3 light = falloff * effectLightColor[i] * effectLightFade[i] * ((radius - planeDistance) / radius);
+    if ((effectLightFogMask & (1 << i)) != 0) foggedLight += light;
+    else sum += light;
   }
   return sum;
 }
 `;
 
 /**
- * Adds the dynamic-light pass to a Lambert-based material: uniforms, the
- * GLSL above (after the material's own lighting declarations), and the
- * additive blend after fog — the engine draws the light polys last, onto the
- * fogged frame, in gamma space, which is where Three's fragment is after
- * `colorspace_fragment` and `fog_fragment`.
+ * Sum the projected lights once in display space. Modern lightning lights
+ * the surface underneath its fog. The original game lights use their
+ * native additive pass over the fogged framebuffer.
  */
 export function injectEffectLights(
   shader: Pick<ShaderSource, "uniforms" | "fragmentShader">,
@@ -159,9 +162,40 @@ export function injectEffectLights(
     `${glslEffectLightIgnoreDirect}
 ${glslEffectLightsPars}`,
   );
+  shader.fragmentShader = insertAfterChunk(
+    shader.fragmentShader,
+    "colorspace_fragment",
+    `vec3 foggedLight;
+    vec3 overlayLight = effectLightsSRGB(-vViewPosition, foggedLight);
+    gl_FragColor.rgb += foggedLight;`,
+  );
   shader.fragmentShader = insertBeforeChunk(
     shader.fragmentShader,
     "premultiplied_alpha_fragment",
-    "gl_FragColor.rgb = min(gl_FragColor.rgb + effectLightsSRGB(-vViewPosition), 1.0);",
+    "gl_FragColor.rgb = min(gl_FragColor.rgb + overlayLight, 1.0);",
   );
 }
+
+/** Evaluate the same transient light registry through the material's native
+ * BRDF. The caller supplies glslColorSpace and glslEffectLightUniforms. */
+export const glslSurfaceEffectLights = /* glsl */ `
+      #if defined(STANDARD) && NUM_DIR_LIGHTS + NUM_POINT_LIGHTS + NUM_SPOT_LIGHTS + NUM_SUN_LIGHTS == 0
+        material.multiScatteringCompensation = vec3(1.0);
+      #endif
+      for (int i = 0; i < EFFECT_LIGHT_COUNT; i++) {
+        float radius = effectLightRadius[i];
+        if (radius <= 0.0 || effectLightFade[i] <= 0.0) continue;
+        vec3 offset = effectLightViewPosition[i] - geometryPosition;
+        float distanceSq = dot(offset, offset);
+        float range = distanceSq / (radius * radius);
+        if (range >= 1.0) continue;
+        // The registry gives us a visible radius and color, in lieu of candela.
+        float attenuation = pow2(1.0 - pow2(range)) / max(1.0, distanceSq);
+        directLight.direction = offset * inversesqrt(max(distanceSq, 1e-6));
+        directLight.color = torqueSRGBToLinear(effectLightColor[i]) * effectLightFade[i]
+          * attenuation * max(1.0, radius * radius / 16.0);
+        directLight.visible = true;
+        RE_Direct(directLight, geometryPosition, geometryNormal, geometryViewDir,
+          geometryClearcoatNormal, material, reflectedLight);
+      }
+`;

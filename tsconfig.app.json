@@ -29,7 +29,7 @@
     "noFallthroughCasesInSwitch": true,
     "noUncheckedSideEffectImports": true
   },
-  "include": ["src", "tests/browser"],
+  "include": ["src", "tests/browser", "scripts/lib/linkPreviewEditor.ts"],
   /* Node-only; checked by tsconfig.node.json instead. This project has
      no "node" types and the browser never loads them. */
   "exclude": [

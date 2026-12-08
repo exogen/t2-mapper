@@ -4,6 +4,7 @@ import {
   PerspectiveCamera,
   Scene,
   Texture,
+  Vector4,
   type CubeTexture,
   type ShaderMaterial,
   type WebGLRenderer,
@@ -25,6 +26,10 @@ import { createSkyView } from "./skyView";
 const assets = vi.hoisted(() => ({
   loadTexture: vi.fn(),
   textureUrl: vi.fn((name: string) => `/sky/${name}`),
+  analyzePaint: vi.fn(),
+}));
+vi.mock("../modern/skyPaintAnalysis", () => ({
+  skyPaintProfile: assets.analyzePaint,
 }));
 vi.mock("./detailMapList", () => ({
   loadSharedDetailMapList: () =>
@@ -127,6 +132,13 @@ it("updates fog and visibility on the existing view and renders until the fade s
 
 it("keeps the installed sky cube until a face resolves to a new source", async () => {
   assets.loadTexture.mockResolvedValue(new Texture());
+  assets.analyzePaint.mockReturnValue({
+    curve: new Vector4(0.12, 1, 0.6, 0),
+    horizon: null,
+    allowSun: true,
+  });
+  const { graphicsMode, skyRendering } = settingsStore.getState();
+  settingsStore.setState({ graphicsMode: "classic" });
   const wasCommandCircuit = commandCircuitStore.getState().active;
   commandCircuitStore.setState({ active: false });
   const camera = new PerspectiveCamera();
@@ -156,6 +168,20 @@ it("keeps the installed sky cube until a face resolves to a new source", async (
     const material = mesh.material as ShaderMaterial;
     const cube = material.uniforms.skybox.value as CubeTexture;
     const dispose = vi.spyOn(cube, "dispose");
+    expect(assets.analyzePaint).not.toHaveBeenCalled();
+
+    settingsStore.setState({ graphicsMode: "modern", skyRendering: "lit" });
+    settingsStore.setState({ graphicsMode: "classic" });
+    await vi.dynamicImportSettled();
+    expect(assets.analyzePaint).not.toHaveBeenCalled();
+
+    settingsStore.setState({ graphicsMode: "modern" });
+    await vi.waitFor(() =>
+      expect(assets.analyzePaint).toHaveBeenCalledWith(cube),
+    );
+    expect(material.uniforms.skyPaintCurve.value.y).toBe(1);
+    expect(material.uniforms.allowSkySun.value).toBe(true);
+    expect(view.root.children[0]).toBe(mesh);
 
     sceneAssets.refreshTextures();
     await Promise.resolve();
@@ -174,9 +200,21 @@ it("keeps the installed sky cube until a face resolves to a new source", async (
       "/sky/hd/east",
       sceneAssets.textures,
     );
+    const replacement = view.root.children[0] as Mesh;
+    const replacementMaterial = replacement.material as ShaderMaterial;
+    await vi.waitFor(() =>
+      expect(assets.analyzePaint).toHaveBeenLastCalledWith(
+        replacementMaterial.uniforms.skybox.value,
+      ),
+    );
+    settingsStore.setState({ graphicsMode: "classic" });
+    expect(replacementMaterial.uniforms.skyPaintCurve.value.y).toBe(0);
+    expect(replacementMaterial.uniforms.allowSkySun.value).toBe(false);
+    expect(view.root.children[0]).toBe(replacement);
   } finally {
     view.dispose();
     sceneAssets.dispose();
     commandCircuitStore.setState({ active: wasCommandCircuit });
+    settingsStore.setState({ graphicsMode, skyRendering });
   }
 });

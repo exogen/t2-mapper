@@ -1,5 +1,13 @@
+import { readFile } from "node:fs/promises";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { FileLoader, LoadingManager, Mesh, Texture } from "three";
+import {
+  CompressedTexture,
+  FileLoader,
+  LoadingManager,
+  Mesh,
+  MeshStandardMaterial,
+  Texture,
+} from "three";
 import { clone } from "three/examples/jsm/utils/SkeletonUtils.js";
 import { ShapeLoader } from "./shapeLoader";
 import { DTSLoader } from "./dts/dtsLoader";
@@ -16,6 +24,7 @@ import { loadBitmapTextureAsync } from "./assets/bitmapTextures";
 import * as iflAtlas from "./iflAtlas";
 import { bindSceneAssets, SceneAssets } from "./assets/sceneAssets";
 import { getGroundEffectShape } from "./particles/groundEffectAssets";
+import { settingsStore } from "./state/settingsStore";
 
 vi.mock("./assets/bitmapTextures", () => ({
   loadBitmapTextureAsync: vi.fn(async () => new Texture()),
@@ -34,6 +43,195 @@ afterEach(() => {
 });
 
 describe("shared shape sources", () => {
+  it("loads only the DTS in Classic with a saved modern-tree preference", async () => {
+    const assets = new SceneAssets();
+    const manager = new LoadingManager();
+    bindSceneAssets(manager, assets);
+    const loader = new ShapeLoader(manager);
+    const url = loaders.shapeToUrl("borg18.dts");
+    const fetch = vi.spyOn(globalThis, "fetch");
+    const loadDTS = vi
+      .spyOn(DTSLoader.prototype, "loadShapeData")
+      .mockResolvedValue(createDTSTestShape());
+    const { graphicsMode, modernTrees } = settingsStore.getState();
+    try {
+      settingsStore.setState({ graphicsMode: "classic", modernTrees: true });
+      expect((await loader.loadAsync(url)).bakedTree).toBeUndefined();
+      expect(loadDTS.mock.calls.map(([requested]) => requested)).toEqual([url]);
+      expect(fetch).not.toHaveBeenCalled();
+      expect(settingsStore.getState().modernTrees).toBe(true);
+    } finally {
+      settingsStore.setState({ graphicsMode, modernTrees });
+      assets.dispose();
+    }
+  });
+
+  it("loads the complete GLB before any DTS request and caches the two modes separately", async () => {
+    const assets = new SceneAssets();
+    const manager = new LoadingManager();
+    bindSceneAssets(manager, assets);
+    const loader = new ShapeLoader(manager);
+    const url = loaders.shapeToUrl("borg18.dts");
+    const companion = loaders.modernShapeUrl(url)!;
+    const bytes = await readFile(
+      "docs/base/@vl2/shapes.vl2/shapes/@borg18.dts/borg18.glb",
+    );
+    const fetch = vi
+      .spyOn(globalThis, "fetch")
+      .mockResolvedValueOnce(new Response(null, { status: 503 }))
+      .mockResolvedValueOnce(new Response(new Uint8Array(bytes)));
+    const loadDTS = vi
+      .spyOn(DTSLoader.prototype, "loadShapeData")
+      .mockResolvedValue(createDTSTestShape());
+    const { graphicsMode, modernTrees } = settingsStore.getState();
+    try {
+      settingsStore.setState({ graphicsMode: "modern", modernTrees: true });
+      await expect(loader.loadAsync(url)).rejects.toThrow("HTTP 503");
+      const [model] = await Promise.all([
+        loader.loadAsync(url),
+        loader.loadDependencies(url),
+      ]);
+      expect(fetch.mock.calls.map(([requested]) => requested)).toEqual([
+        companion,
+        companion,
+      ]);
+      expect(loadDTS).not.toHaveBeenCalled();
+      expect(model.bakedTree?.collision.hulls).toHaveLength(8);
+      expect(model.bakedTree?.parts.has("wood_0_1")).toBe(true);
+      expect(loader.peekShapeData(url)).toBe(model.data);
+
+      settingsStore.setState({ graphicsMode: "classic" });
+      expect(loader.peekModel(url)).toBeUndefined();
+      expect((await loader.loadAsync(url)).bakedTree).toBeUndefined();
+      expect(loadDTS.mock.calls.map(([requested]) => requested)).toEqual([url]);
+      expect(fetch).toHaveBeenCalledTimes(2);
+
+      settingsStore.setState({ graphicsMode: "modern" });
+      expect(await loader.loadAsync(url)).toBe(model);
+      expect(fetch).toHaveBeenCalledTimes(2);
+      expect(loadDTS).toHaveBeenCalledOnce();
+    } finally {
+      settingsStore.setState({ graphicsMode, modernTrees });
+      assets.dispose();
+    }
+  });
+
+  it("draws a plain GLB prop with shared geometry while trees are disabled, using the source DTS for collision", async () => {
+    const assets = new SceneAssets();
+    const manager = new LoadingManager();
+    bindSceneAssets(manager, assets);
+    const loader = new ShapeLoader(manager);
+    const url = "/base/custom/prop.dts",
+      companion = "/base/custom/@prop.dts/prop.glb";
+    vi.spyOn(loaders, "modernShapeUrl").mockImplementation((source) =>
+      source === url ? companion : undefined,
+    );
+    vi.spyOn(loaders, "renderProfileUrl").mockReturnValue(undefined);
+    vi.spyOn(loaders, "exactResourceUrl").mockImplementation((path) =>
+      path === "custom/@prop.dts/surface.normal.ktx2"
+        ? "/base/" + path
+        : undefined,
+    );
+    const { KTX2Loader } = await import("three/addons/loaders/KTX2Loader.js");
+    const decoder = new KTX2Loader();
+    const normal = new CompressedTexture([], 1, 1);
+    const loadMap = vi
+      .spyOn(decoder, "load")
+      .mockImplementation((_url, ready) => {
+        ready?.(normal);
+      });
+    vi.spyOn(
+      await import("./assets/compressedTextures"),
+      "gltfTextureDecoder",
+    ).mockResolvedValue(decoder);
+    vi.stubGlobal("self", globalThis);
+    vi.mocked(loadBitmapTextureAsync).mockClear();
+    const positions = new Float32Array([0, 0, 0, 1, 0, 0, 0, 1, 0]);
+    const json = JSON.stringify({
+      asset: { version: "2.0" },
+      scene: 0,
+      scenes: [{ nodes: [0, 1] }],
+      nodes: [{ mesh: 0 }, { mesh: 0, translation: [2, 0, 0] }],
+      meshes: [{ primitives: [{ attributes: { POSITION: 0 }, material: 0 }] }],
+      extensionsUsed: ["KHR_texture_basisu"],
+      extensionsRequired: ["KHR_texture_basisu"],
+      materials: [{ normalTexture: { index: 0 } }],
+      textures: [{ extensions: { KHR_texture_basisu: { source: 0 } } }],
+      images: [{ uri: "surface.normal.ktx2" }],
+      buffers: [{ byteLength: positions.byteLength }],
+      bufferViews: [{ buffer: 0, byteLength: positions.byteLength }],
+      accessors: [
+        {
+          bufferView: 0,
+          componentType: 5126,
+          count: 3,
+          type: "VEC3",
+          min: [0, 0, 0],
+          max: [1, 1, 0],
+        },
+      ],
+    });
+    const jsonSize = Math.ceil(json.length / 4) * 4;
+    const bytes = new ArrayBuffer(28 + jsonSize + positions.byteLength);
+    new Uint32Array(bytes, 0, 5).set([
+      0x46546c67,
+      2,
+      bytes.byteLength,
+      jsonSize,
+      0x4e4f534a,
+    ]);
+    new Uint8Array(bytes, 20, jsonSize).set(
+      new TextEncoder().encode(json.padEnd(jsonSize)),
+    );
+    new Uint32Array(bytes, 20 + jsonSize, 2).set([
+      positions.byteLength,
+      0x004e4942,
+    ]);
+    new Float32Array(bytes, 28 + jsonSize).set(positions);
+    const fetch = vi
+      .spyOn(globalThis, "fetch")
+      .mockResolvedValue(new Response(bytes));
+    const stock = createDTSTestShape();
+    const native = vi
+      .spyOn(DTSLoader.prototype, "loadShapeData")
+      .mockResolvedValue(stock);
+    const { graphicsMode, modernTrees } = settingsStore.getState();
+    try {
+      settingsStore.setState({ graphicsMode: "modern", modernTrees: false });
+      const model = await loader.loadAsync(url);
+      const meshes: Mesh[] = [];
+      model.scene.traverse((node) => {
+        if (node instanceof Mesh) meshes.push(node);
+      });
+      expect(loadMap.mock.calls.map(([url]) => url)).toEqual([
+        "/base/custom/@prop.dts/surface.normal.ktx2",
+      ]);
+      expect((meshes[0].material as MeshStandardMaterial).normalMap).toBe(
+        normal,
+      );
+      expect(meshes).toHaveLength(2);
+      expect(meshes[0].geometry).toBe(meshes[1].geometry);
+      expect(meshes[1].position.x).toBe(2);
+      expect(model.data).toBe(stock);
+      expect(model.bakedTree).toBeUndefined();
+      expect(native.mock.calls.map(([file]) => file)).toEqual([url]);
+      expect(fetch.mock.calls.map(([file]) => file)).toEqual([companion]);
+      expect(loadBitmapTextureAsync).not.toHaveBeenCalledWith(
+        expect.anything(),
+        assets.textures,
+        "demand",
+      );
+      settingsStore.setState({ modernTrees: true });
+      expect(await loader.loadAsync(url)).toBe(model);
+      settingsStore.setState({ graphicsMode: "classic" });
+      expect(await loader.loadAsync(url)).not.toBe(model);
+    } finally {
+      vi.unstubAllGlobals();
+      assets.dispose();
+      settingsStore.setState({ graphicsMode, modernTrees });
+    }
+  });
+
   it("releases a scene's sources without touching another manager's model", async () => {
     const oldAssets = new SceneAssets();
     const newAssets = new SceneAssets();

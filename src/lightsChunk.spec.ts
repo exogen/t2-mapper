@@ -14,6 +14,22 @@ describe("lightsFragmentBeginByType", () => {
     expect(lightsFragmentBeginByType({})).toBe(original);
   });
 
+  it("samples ground receivers at their surface for the cascaded sun only", () => {
+    const ground = lightsFragmentBeginByType({ groundReceiver: true });
+    const load = ground.indexOf("sunLightShadow = sunLightShadows[ i ];");
+    const sample = ground.indexOf("getSunShadow(", load);
+    expect(ground.slice(load, sample)).toContain(
+      "sunLightShadow.shadowNormalBias = 0.0;",
+    );
+    expect(ground.slice(load, sample)).toContain(
+      "sunLightShadow.shadowBias = 0.0;",
+    );
+    expect(ground.slice(sample)).toBe(
+      original.slice(original.indexOf("getSunShadow(")),
+    );
+    expect(lightsFragmentBeginByType({})).toBe(original);
+  });
+
   it("gives the sun and directional loops their own function", () => {
     const out = lightsFragmentBeginByType({ directional: "RE_Direct_Sun" });
     expect(calls(out, "RE_Direct_Sun")).toBe(2);

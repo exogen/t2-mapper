@@ -47,7 +47,7 @@ try {
   const script = `(async () => {
     ${loadDemoScript(`/${recName}`)}
     const collision = await import(resolve("/src/collision/worldCollision"));
-    const dump = await import("/src/world/worldDump.ts");
+    const dump = await import("/scripts/lib/worldDump.ts");
     console.log("[dump] demo loaded");
 
     // Seek to the same instant the headless dump used: statics and

@@ -1,7 +1,8 @@
 import { DIFLoader, disposeDIFModel, type DIFModel } from "../dif/difLoader";
 import { textureToUrl } from "../loaders";
 import { createLogger } from "../logger";
-import { loadHtmlTexture } from "./htmlTextures";
+import { isKtx2TextureUrl } from "../textureUtils";
+import { loadAssetTexture } from "./htmlTextures";
 import { sharedSceneAssets, type SceneAssets } from "./sceneAssets";
 
 const log = createLogger("interiorAssets");
@@ -19,9 +20,12 @@ async function warmTextures(
   const urls = new Set(
     model.surfaceMeshes.map((mesh) => textureToUrl(mesh.material.resourcePath)),
   );
-  // A surface view can promote a queued image when it requests the same URL.
+  const renderer = assets.currentRenderer?.();
+  // Defer KTX2 transcodes until the renderer can select a GPU format.
   const results = await Promise.allSettled(
-    [...urls].map((url) => loadHtmlTexture(url, assets, "speculative")),
+    [...urls]
+      .filter((url) => renderer || !isKtx2TextureUrl(url))
+      .map((url) => loadAssetTexture(url, assets, "speculative")),
   );
   const failure = results.find((result) => result.status === "rejected");
   if (failure?.status === "rejected") throw failure.reason;

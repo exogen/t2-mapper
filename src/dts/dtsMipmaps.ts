@@ -19,11 +19,19 @@ interface Canvas {
   getContext(type: "2d"): Canvas2D | null;
 }
 
+const resetMipmaps = new WeakMap<Texture, () => void>();
+
+/** A new source needs its own bordered levels, even on an existing sampler. */
+export function invalidateDTSZeroBorderMipmaps(texture: Texture): void {
+  resetMipmaps.get(texture)?.();
+}
+
 /** MipMapZeroBorder keeps the outermost texels transparent at every mip
  * level. Install lazily: the source image is available at first upload. */
 export function installDTSZeroBorderMipmaps(texture: Texture): void {
+  if (resetMipmaps.has(texture)) return;
   const previous = texture.onUpdate;
-  texture.onUpdate = (current) => {
+  const build: NonNullable<Texture["onUpdate"]> = (current) => {
     previous?.(current);
     const image = texture.image as
       { width?: number; height?: number } | undefined;
@@ -54,6 +62,13 @@ export function installDTSZeroBorderMipmaps(texture: Texture): void {
     texture.generateMipmaps = false;
     texture.needsUpdate = true;
   };
+  const reset = () => {
+    texture.mipmaps = [];
+    texture.generateMipmaps = true;
+    texture.onUpdate = build;
+  };
+  resetMipmaps.set(texture, reset);
+  reset();
   // Configuring a cached bitmap still has to trigger the hook on first use.
   if (texture.image) texture.needsUpdate = true;
 }

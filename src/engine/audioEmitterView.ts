@@ -8,7 +8,8 @@ import {
 } from "three";
 import { audioToUrl } from "../loaders";
 import type { AudioEmitterEntity } from "../state/gameEntityTypes";
-import { selectDebugMode, settingsStore } from "../state/settingsStore";
+import { selectDebugMode } from "../graphicsSettings";
+import { settingsStore } from "../state/settingsStore";
 import { getAudioGraph } from "./audioGraph";
 import { getCachedAudioBuffer } from "./audioBuffers";
 import { createPositionalAudio, stopAndDetachSound } from "./soundEffects";

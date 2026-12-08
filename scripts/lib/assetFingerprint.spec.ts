@@ -94,6 +94,47 @@ describe("asset fingerprint scope", () => {
     expect(await fingerprint()).toEqual(before);
   });
 
+  it("includes texture formats outside companion folders in the sync fingerprint", async () => {
+    const before = await fingerprint();
+    const textures = [
+      "decorations/ground.webp",
+      "effects/materials/foam.ktx2",
+      "@vl2/mappacks/native.vl2/scenery/detail.KTX",
+      "@vl2/mappacks/native.vl2/materials/weather/ground.KTX2",
+      "@vl2/native.vl2/textures/special/lightning.webp",
+    ];
+    for (const file of textures) {
+      const target = path.join(source, file);
+      await fs.mkdir(path.dirname(target), { recursive: true });
+      await fs.writeFile(target, "asset");
+    }
+    expect(await listAssets(source)).toEqual([...textures, "tree.dts"].sort());
+    expect((await fingerprint()).fingerprint).not.toBe(before.fingerprint);
+  });
+
+  it("syncs native companions and loose shared rendering assets", async () => {
+    const fit = "@vl2/native.vl2/interiors/@Base.DIF/Light.FIT.JSON";
+    const map = "@vl2/maps/native.vl2/textures/lush/@original.PNG/normal.KTX2";
+    const mesh = "@vl2/native.vl2/shapes/@Tree.DTS/mesh.glb";
+    const profile = "@vl2/native.vl2/shapes/@Tree.DTS/Tree.render.json";
+    const sharedMap = "textures/special/lightning.webp";
+    for (const file of [fit, map, mesh, profile, sharedMap]) {
+      const target = path.join(source, file);
+      await fs.mkdir(path.dirname(target), { recursive: true });
+      await fs.writeFile(target, "asset");
+    }
+    expect(await listAssets(source)).toEqual([
+      map,
+      profile,
+      mesh,
+      sharedMap,
+      "tree.dts",
+    ]);
+    const before = await fingerprint();
+    await fs.writeFile(path.join(source, fit), "ASSET");
+    expect(await fingerprint()).toEqual(before);
+  });
+
   it("follows symlink content rather than trusting the link's Git blob", async () => {
     const target = path.join(root, "external.dts");
     await fs.writeFile(target, "outside");

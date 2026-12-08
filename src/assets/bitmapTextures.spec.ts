@@ -1,6 +1,15 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { DefaultLoadingManager } from "three";
 import {
+  ClampToEdgeWrapping,
+  CompressedTexture,
+  DefaultLoadingManager,
+  LinearFilter,
+  LinearMipmapLinearFilter,
+  RGBA_ASTC_4x4_Format,
+  SRGBColorSpace,
+} from "three";
+import {
+  bitmapTextureUrl,
   loadBitmapTexture,
   loadBitmapTextureAsync,
   loadBitmapTextureInstance,
@@ -10,6 +19,15 @@ import { readResourceMetrics } from "../diagnostics/resourceMetricRegistry";
 import { setupTexture } from "../textureUtils";
 import { imageWorkQueue } from "./imageWorkQueue";
 import { SceneAssets } from "./sceneAssets";
+
+const { loadKtx2Pixels, decodeKtx2ColorTexture } = vi.hoisted(() => ({
+  loadKtx2Pixels: vi.fn(),
+  decodeKtx2ColorTexture: vi.fn(),
+}));
+vi.mock("./compressedTextures", () => ({
+  loadKtx2Pixels,
+  decodeKtx2ColorTexture,
+}));
 
 vi.mock("../logger", () => ({
   createLogger: () => ({ error: vi.fn() }),
@@ -89,6 +107,118 @@ async function fetchSucceeded() {
 }
 
 describe("shared shape texture images", () => {
+  it("shares authored KTX2 mipmaps across DTS samplers and restores raster state on a rebind", async () => {
+    const assets = new SceneAssets();
+    const ktx2 = `https://textures.test/${sequence}.ktx2`;
+    let selectedUrl = ktx2;
+    const levels = [2, 1].map((size) => ({
+      width: size,
+      height: size,
+      data: new Uint8Array(16),
+    }));
+    const decoded = new CompressedTexture(levels, 2, 2, RGBA_ASTC_4x4_Format);
+    const disposed = vi.spyOn(decoded, "dispose");
+    decodeKtx2ColorTexture.mockResolvedValueOnce(decoded);
+    const sampler = loadBitmapTextureInstance(
+      () => [selectedUrl],
+      undefined,
+      [],
+      assets,
+      { mipmaps: true },
+    );
+    sampler.colorSpace = SRGBColorSpace;
+    sampler.wrapS = ClampToEdgeWrapping;
+    const noMip = loadBitmapTextureInstance(
+      () => [selectedUrl],
+      undefined,
+      [],
+      assets,
+      { mipmaps: false },
+    );
+    try {
+      await vi.waitFor(() => expect(sampler.source).toBe(decoded.source));
+      expect(noMip.source).toBe(decoded.source);
+      expect(sampler).toMatchObject({
+        isCompressedTexture: true,
+        format: RGBA_ASTC_4x4_Format,
+        generateMipmaps: false,
+        minFilter: LinearMipmapLinearFilter,
+        colorSpace: SRGBColorSpace,
+        wrapS: ClampToEdgeWrapping,
+      });
+      expect(noMip.minFilter).toBe(LinearFilter);
+      expect(sampler.mipmaps).toBe(levels);
+      expect(bitmapTextureUrl(sampler)).toBe(ktx2);
+      expect(loadKtx2Pixels).not.toHaveBeenCalled();
+
+      assets.refreshTextures();
+      expect(sampler.source).toBe(decoded.source);
+      expect(disposed).not.toHaveBeenCalled();
+
+      selectedUrl = url();
+      assets.refreshTextures();
+      expect(sampler.mipmaps).toEqual([]);
+      expect(sampler).not.toHaveProperty("isCompressedTexture");
+      await fetchSucceeded();
+      const bitmap = {
+        width: 1,
+        height: 1,
+        close: vi.fn(),
+      } as unknown as ImageBitmap;
+      decodes[0].resolve(bitmap);
+      await vi.waitFor(() => expect(sampler.image).toBe(bitmap));
+      expect(sampler.generateMipmaps).toBe(true);
+      expect(noMip.generateMipmaps).toBe(false);
+      expect(noMip.minFilter).toBe(LinearFilter);
+      expect(disposed).toHaveBeenCalledOnce();
+    } finally {
+      sampler.dispose();
+      noMip.dispose();
+      assets.dispose();
+    }
+  });
+
+  it("shares the bitmap decoded from an explicitly selected KTX2 texture", async () => {
+    const assets = new SceneAssets();
+    const name = `https://textures.test/${sequence}.KTX2?asset=2`;
+    const data = new Uint8Array([32, 64, 255, 0]);
+    loadKtx2Pixels.mockResolvedValueOnce({ data, width: 1, height: 1 });
+    const imageData = vi.fn(function (
+      data: Uint8ClampedArray,
+      width: number,
+      height: number,
+    ) {
+      return { data, width, height };
+    });
+    vi.stubGlobal("ImageData", imageData);
+    const sampler = loadBitmapTextureInstance(name, undefined, [], assets);
+    const ready = loadBitmapTextureAsync(name, assets);
+    await vi.waitFor(() => expect(decodes).toHaveLength(1));
+
+    expect(loadKtx2Pixels).toHaveBeenCalledWith(
+      name,
+      assets,
+      "demand",
+      expect.anything(),
+    );
+    expect(imageData).toHaveBeenCalledWith(new Uint8ClampedArray(data), 1, 1);
+    expect(decodeImage).toHaveBeenCalledWith(
+      { data: new Uint8ClampedArray(data), width: 1, height: 1 },
+      { premultiplyAlpha: "none", colorSpaceConversion: "none" },
+    );
+    expect(fetchImage).not.toHaveBeenCalled();
+    const bitmap = { width: 1, height: 1, close: vi.fn() };
+    decodes[0].resolve(bitmap as unknown as ImageBitmap);
+    const source = await ready;
+    expect(sampler.source).toBe(source.source);
+    expect(sampler.image).toBe(bitmap);
+    expect(bitmapTextureUrl(sampler)).toBe(name);
+
+    sampler.dispose();
+    assets.dispose();
+    expect(bitmap.close).toHaveBeenCalledOnce();
+  });
+
   it("keeps decoded pixels and samplers when their resolved URL is unchanged", async () => {
     const assets = new SceneAssets();
     const name = url();
@@ -188,6 +318,7 @@ describe("shared shape texture images", () => {
         [],
         assets,
       );
+      expect(bitmapTextureUrl(sampler)).toBeUndefined();
       requests[0].resolve(new Response(png, { status: 404 }));
       await vi.waitFor(() => expect(requests).toHaveLength(2));
       requests[1].resolve(new Response(png));
@@ -195,6 +326,7 @@ describe("shared shape texture images", () => {
       const fallbackImage = { width: 8, height: 8, close: vi.fn() };
       decodes[0].resolve(fallbackImage as unknown as ImageBitmap);
       await vi.waitFor(() => expect(sampler.image).toBe(fallbackImage));
+      expect(bitmapTextureUrl(sampler)).toBe(fallback);
 
       const retry = loadBitmapTextureAsync(
         preferred,
@@ -209,6 +341,7 @@ describe("shared shape texture images", () => {
         await retry;
         assets.refreshTextures();
         expect(sampler.image).toBe(restoredImage);
+        expect(bitmapTextureUrl(sampler)).toBe(preferred);
         expect(fallbackImage.close).toHaveBeenCalledOnce();
       } else {
         const canceled = expect(retry).rejects.toThrow(preferred);
@@ -216,6 +349,7 @@ describe("shared shape texture images", () => {
         requests[2].resolve(new Response(png));
         await canceled;
         expect(sampler.image).toBe(fallbackImage);
+        expect(bitmapTextureUrl(sampler)).toBe(fallback);
         expect(decodeImage).toHaveBeenCalledOnce();
       }
       expect(fetchImage.mock.calls.map(([url]) => url)).toEqual([

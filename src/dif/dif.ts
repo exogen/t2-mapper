@@ -76,6 +76,8 @@ export interface DIFInterior {
   boundingBox: { min: Vec3; max: Vec3 };
   boundingSphere: { center: Vec3; radius: number };
   hasAlarmState: boolean;
+  baseAmbient: Vec3;
+  alarmAmbient: Vec3;
   normals: Vec3[];
   planes: { normalIndex: number; distance: number }[];
   points: Vec3[];
@@ -477,7 +479,10 @@ function readInterior(r: DIFReader): DIFInterior {
   }));
   const coordBinIndices = r.array("coordinate bin indices", 2, () => r.u16());
   r.u32(); // coordinate bin mode
-  r.skip(8); // base/alarm ambient RGBA
+  const baseAmbient: Vec3 = [r.u8(), r.u8(), r.u8()];
+  r.u8(); // alpha
+  const alarmAmbient: Vec3 = [r.u8(), r.u8(), r.u8()];
+  r.u8();
   r.section = "interior extensions";
   for (let i = 0; i < 4; i++) {
     if (r.u32() !== 0) r.fail("unsupported interior extension");
@@ -596,6 +601,8 @@ function readInterior(r: DIFReader): DIFInterior {
     boundingBox,
     boundingSphere,
     hasAlarmState,
+    baseAmbient,
+    alarmAmbient,
     normals,
     planes,
     points,

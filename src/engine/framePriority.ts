@@ -39,6 +39,8 @@ export const FramePriority = {
   ClipTransport: -65,
   /** Demo clock, tick processing, entity interpolation, snapshot publish. */
   StreamPlayback: -60,
+  /** All pools and point-submersion queries sample the published world time. */
+  WaterSurface: -55,
   /** The projectile pool syncs with the store and poses its visuals. */
   ProjectilePose: -51,
   /** Follow target and camera mode resolution. */
@@ -104,6 +106,10 @@ export const FramePriority = {
    * labels, billboards and particle systems.
    */
   PostCamera: 0,
+  /** Water tile culling reads the finished camera and mission fog range. */
+  WaterVisibility: 1,
+  /** Classify rain receivers after the water tile and precipitation updates. */
+  RainExposure: 2,
 } as const;
 
 export type FrameStage = (typeof FramePriority)[keyof typeof FramePriority];

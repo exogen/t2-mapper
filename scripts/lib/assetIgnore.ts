@@ -39,3 +39,15 @@ desktop.ini
 .gitattributes
 .gitignore
 `);
+
+const renderingFormatRules = `
+*.json
+!**/@*.*/**/*.render.json
+# Source art emitted by the offline tree leaf authoring script.
+**/@*.*/*.tips.png
+`;
+
+/** Exclude offline rendering inputs while keeping companion render profiles. */
+export const renderingFormatIgnoreList = ignore().add(renderingFormatRules);
+
+assetIgnoreList.add(renderingFormatRules);

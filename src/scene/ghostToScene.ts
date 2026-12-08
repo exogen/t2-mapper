@@ -22,10 +22,10 @@ import type {
   MatrixF,
   Vec3,
   Color3,
-  Color4,
 } from "./types";
 import { updateSkyRenderWind, updateSkyWeather } from "./skyWeather";
 import { createLogger } from "../logger";
+import { defaultSunFlare } from "./types";
 
 const log = createLogger("ghostToScene");
 
@@ -33,10 +33,6 @@ const DEFAULT_VEC3: Vec3 = { x: 0, y: 0, z: 0 };
 const UNIT_SCALE: Vec3 = { x: 1, y: 1, z: 1 };
 
 function color3Or(v: Color3 | undefined, fallback: Color3): Color3 {
-  return v ?? fallback;
-}
-
-function color4Or(v: Color4 | undefined, fallback: Color4): Color4 {
   return v ?? fallback;
 }
 
@@ -197,14 +193,28 @@ export function updateSkyFromGhost(
     : { ...sky, weather, visibleDistance, fogDistance, windVelocity };
 }
 
-export function sunFromGhost(ghostIndex: number, data: SunGhostData): SceneSun {
+export function sunFromGhost(
+  ghostIndex: number,
+  data: SunGhostData,
+  previous?: SceneSun,
+): SceneSun {
+  // Retail transmits these eight floats immediately after the ambient RGBA.
+  const [scale, intensity, frontSize, backSize, r, g, b, a] =
+    data.extraLightProps ?? [];
   return {
     className: "Sun",
     ghostIndex,
-    direction: data.direction ?? { x: 0.57735, y: 0.57735, z: -0.57735 },
-    color: color4Or(data.color, { r: 0.7, g: 0.7, b: 0.7, a: 1 }),
-    ambient: color4Or(data.ambient, { r: 0.5, g: 0.5, b: 0.5, a: 1 }),
-    textures: data.textures,
+    direction: data.direction ??
+      previous?.direction ?? { x: 0.57735, y: 0.57735, z: -0.57735 },
+    color: data.color ?? previous?.color ?? { r: 0.7, g: 0.7, b: 0.7, a: 1 },
+    ambient: data.ambient ??
+      previous?.ambient ?? { r: 0.5, g: 0.5, b: 0.5, a: 1 },
+    textures: data.textures ?? previous?.textures,
+    flare:
+      data.extraLightProps?.length === 8 &&
+      data.extraLightProps.every(Number.isFinite)
+        ? { scale, intensity, frontSize, backSize, color: { r, g, b, a } }
+        : (previous?.flare ?? defaultSunFlare),
   };
 }
 

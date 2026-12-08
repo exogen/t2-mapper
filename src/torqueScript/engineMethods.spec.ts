@@ -24,12 +24,10 @@ function makeRuntime(options?: TorqueRuntimeOptions) {
   const runtime = createRuntime(options);
   registerEngineStubs(runtime, {
     mountTransforms: {
-      vehicle_pad: {
+      "shapes/vehicle_pad.dts": {
         mount0: {
-          // Entity-local Three space: 13.068 north (+x), 3.21 up (+y),
-          // -0.079 east; identity rotation (matches the generated table).
           position: [13.06814, 3.21005, -0.07934],
-          rotation: [0, 0, 0, 1],
+          quaternion: [0, 0, 0, 1],
         },
       },
     },

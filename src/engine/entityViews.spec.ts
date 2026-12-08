@@ -1,3 +1,4 @@
+import { createRainPreviewStore } from "../state/rainPreview";
 import { describe, expect, it } from "vitest";
 import { Group } from "three";
 import type { GameEntity } from "../state/gameEntityTypes";
@@ -26,13 +27,19 @@ function createRegistry(log: string[]) {
   });
 }
 
-it("rebuilds views at scene boundaries and refreshes only textures on a quality change", () => {
+it("rebuilds views at scene boundaries and refreshes only textures when applied HD changes", () => {
   const log: string[] = [];
   const snapshot = gameEntityStore.getState();
-  const { hdTexturesEnabled } = settingsStore.getState();
+  const {
+    graphicsMode,
+    hdTexturesEnabled,
+    loadKtx2Textures,
+    loadWebpTextures,
+  } = settingsStore.getState();
   const sceneAssets = new SceneAssets();
   sceneAssets.onTexturesChanged(() => log.push("refresh textures"));
   const scopedEngine = {
+    rainPreview: createRainPreviewStore(),
     entities: createRegistry(log),
     sceneAssets,
     withHost: () => () => {},
@@ -40,6 +47,12 @@ it("rebuilds views at scene boundaries and refreshes only textures on a quality 
     invalidate: () => log.push("invalidate"),
   } as unknown as GameEngine;
   try {
+    settingsStore.setState({
+      graphicsMode: "classic",
+      hdTexturesEnabled: true,
+      loadKtx2Textures: true,
+      loadWebpTextures: true,
+    });
     snapshot.setAllEntities([sky("a")]);
     const stop = installEntityViews(scopedEngine);
     try {
@@ -53,16 +66,54 @@ it("rebuilds views at scene boundaries and refreshes only textures on a quality 
         "create b",
       ]);
       log.length = 0;
-      settingsStore.setState({ hdTexturesEnabled: !hdTexturesEnabled });
+      settingsStore.setState({ graphicsMode: "modern" });
       expect(log).toEqual(["refresh textures", "invalidate"]);
       expect(scopedEngine.entities.get("b")).toBeDefined();
+
+      log.length = 0;
+      settingsStore.setState({ hdTexturesEnabled: false });
+      settingsStore.setState({ hdTexturesEnabled: true });
+      expect(log).toEqual([]);
+
+      settingsStore.setState({ graphicsMode: "classic" });
+      expect(log).toEqual(["refresh textures", "invalidate"]);
+      expect(scopedEngine.entities.get("b")).toBeDefined();
+
+      const view = scopedEngine.entities.get("b");
+      let bindings = 0;
+      const stopBinding = sceneAssets.bindTextures(
+        () => {
+          bindings++;
+        },
+        () => true,
+      );
+      try {
+        log.length = 0;
+        settingsStore.setState({ loadKtx2Textures: false });
+        settingsStore.setState({ loadWebpTextures: false });
+        expect(log).toEqual([
+          "refresh textures",
+          "invalidate",
+          "refresh textures",
+          "invalidate",
+        ]);
+        expect(bindings).toBe(3);
+        expect(scopedEngine.entities.get("b")).toBe(view);
+      } finally {
+        stopBinding();
+      }
     } finally {
       stop();
     }
     expect(log.slice(-2)).toEqual(["dispose b", "release assets"]);
   } finally {
     sceneAssets.dispose();
-    settingsStore.setState({ hdTexturesEnabled });
+    settingsStore.setState({
+      graphicsMode,
+      hdTexturesEnabled,
+      loadKtx2Textures,
+      loadWebpTextures,
+    });
     gameEntityStore.setState(snapshot, true);
   }
 });

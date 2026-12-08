@@ -1,3 +1,4 @@
+import { trackWeatherMaterial } from "../engine/weatherShaders";
 import {
   AdditiveBlending,
   BufferAttribute,
@@ -114,7 +115,8 @@ export function createFlareView(
         depthWrite: false,
         toneMapped: false,
       });
-      material.onBeforeCompile = additiveSpriteBeforeCompile;
+      trackWeatherMaterial(material).onBeforeCompile =
+        additiveSpriteBeforeCompile;
       const sprite = new Sprite(material);
       sprite.scale.set(size, size, 1);
       effects.add(sprite);
@@ -154,7 +156,7 @@ export function createFlareView(
       depthWrite: false,
       blending: AdditiveBlending,
     });
-    material.onBeforeCompile = additiveBeforeCompile;
+    trackWeatherMaterial(material).onBeforeCompile = additiveBeforeCompile;
     effects.add(effectMesh(geometry, material));
   }
   const light = projectileLight(root, visual.light);

@@ -36,7 +36,7 @@
     /* The Node-only world and DTS adapters import node:fs / node:path
        and never reach the browser bundle, so they belong to this
        project and are excluded from tsconfig.app.json. The rest of
-       src/world (placement, colliderPolicy, worldDump) is shared with
+       src/world (placement and colliderPolicy) is shared with
        the React components and stays in the app project. */
     "src/world/headlessWorld.ts",
     "src/dts/nodeDts.ts",
@@ -48,6 +48,7 @@
     "scripts/play-demo.ts",
     "scripts/screenshot.ts",
     "scripts/watch-monitor.ts",
-    "scripts/benchmark-playback-fps.ts"
+    "scripts/benchmark-playback-fps.ts",
+    "scripts/lib/linkPreviewEditor.ts"
   ]
 }

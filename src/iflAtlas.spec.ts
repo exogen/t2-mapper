@@ -6,13 +6,14 @@ import {
   Texture,
 } from "three";
 import { clone } from "three/examples/jsm/utils/SkeletonUtils.js";
-import { loadImageFrameList } from "./loaders";
+import { iflTextureToUrl, loadImageFrameList } from "./loaders";
 import {
   loadBitmapTextureAsync,
   promoteBitmapTexture,
   retainBitmapTexture,
 } from "./assets/bitmapTextures";
 import {
+  getIflFrameSource,
   loadIflAtlas,
   loadShapeImageLists,
   promoteShapeImageLists,
@@ -25,7 +26,7 @@ import { SceneAssets, sharedSceneAssets } from "./assets/sceneAssets";
 
 vi.mock("./loaders", () => ({
   loadImageFrameList: vi.fn(),
-  iflTextureToUrl: (name: string) => name,
+  iflTextureToUrl: vi.fn((name: string) => name),
 }));
 vi.mock("./assets/bitmapTextures", () => ({
   loadBitmapTextureAsync: vi.fn(),
@@ -38,6 +39,7 @@ const images = new Map<string, Texture>();
 beforeEach(() => {
   vi.clearAllMocks();
   images.clear();
+  vi.mocked(iflTextureToUrl).mockImplementation((name) => name);
   vi.stubGlobal("document", {
     createElement: vi.fn(() => ({
       width: 0,
@@ -75,6 +77,10 @@ describe("shared DTS IFL resources", () => {
     expect(retainBitmapTexture).toHaveBeenCalledTimes(2);
     expect(drawImage).toHaveBeenCalledTimes(2);
     expect(original.frames[0].texture.image).not.toBeNull();
+    expect(getIflFrameSource(original.frames[0].texture)).toEqual({
+      url: "a",
+      packed: true,
+    });
     assets.dispose();
   });
 
@@ -208,6 +214,26 @@ describe("shared DTS IFL resources", () => {
     expect(frames[0].source.version).toBe(version);
   });
 
+  it("retains distinct winning albedo URLs for frames sharing an atlas", async () => {
+    const assets = new SceneAssets();
+    const a = "/base/@vl2/stock.vl2/textures/a.png";
+    const b = "/base/@vl2/override.vl2/textures/B.PNG";
+    vi.mocked(iflTextureToUrl).mockImplementation((name) =>
+      name === "a" ? a : b,
+    );
+    const { frames } = await loadIflAtlas("resolved.ifl", 0, assets);
+    expect(frames[0].texture.source).toBe(frames[1].texture.source);
+    expect(frames[2].texture).toBe(frames[0].texture);
+    expect(frames.map(({ texture }) => getIflFrameSource(texture))).toEqual([
+      { url: a, packed: true },
+      { url: b, packed: true },
+      { url: a, packed: true },
+    ]);
+    expect(getIflFrameSource(images.get(a))).toBeUndefined();
+    assets.dispose();
+    expect(getIflFrameSource(frames[0].texture)).toBeUndefined();
+  });
+
   it("preserves independent S/T wrapping and leaves cached source textures untouched", async () => {
     const atlas = await loadIflAtlas(
       "wrapped.ifl",
@@ -218,6 +244,7 @@ describe("shared DTS IFL resources", () => {
     expect(drawImage).not.toHaveBeenCalled();
     expect(texture.source).toBe(source.source);
     expect(texture).not.toBe(source);
+    expect(getIflFrameSource(texture)).toEqual({ url: "a", packed: false });
     expect(texture.wrapS).toBe(RepeatWrapping);
     expect(texture.wrapT).toBe(ClampToEdgeWrapping);
     expect(texture.generateMipmaps).toBe(false);
@@ -225,6 +252,25 @@ describe("shared DTS IFL resources", () => {
     expect(source.wrapS).toBe(ClampToEdgeWrapping);
     expect(source.generateMipmaps).toBe(true);
     expect(source.source.version).toBe(0);
+  });
+
+  it("uses individual frame samplers for zero-border mipmaps", async () => {
+    const assets = new SceneAssets();
+    try {
+      const { frames } = await loadIflAtlas(
+        "zero-border.ifl",
+        DTSMaterialFlags.MipMapZeroBorder,
+        assets,
+      );
+      expect(drawImage).not.toHaveBeenCalled();
+      expect(getIflFrameSource(frames[0].texture)).toEqual({
+        url: "a",
+        packed: false,
+      });
+      expect(frames[0].texture.onUpdate).toBeTypeOf("function");
+    } finally {
+      assets.dispose();
+    }
   });
 
   it("keeps differently sized frames as individual textures", async () => {

@@ -646,7 +646,7 @@ class AnimatedDraw {
     this.disposeInstanceAttributes();
     this.mesh.instanceMatrix = this.createAttribute(16);
     this.light = this.createAttribute(4);
-    this.state = this.createAttribute(4);
+    this.state = this.createAttribute(3);
     this.uv0 = this.createAttribute(3);
     this.uv1 = this.createAttribute(3);
     this.mesh.instanceColor = this.createAttribute(3);
@@ -811,7 +811,6 @@ class AnimatedDraw {
         light.shapeBoundRadius.value,
         layer,
         material.opacity,
-        0,
       );
     }
     this.mesh.count = this.sources.length;
@@ -1155,7 +1154,7 @@ function injectAnimatedInstances(
     shader.vertexShader,
     "common",
     `    attribute vec4 dtsInstanceLight;
-    attribute vec4 dtsInstanceState;`,
+    attribute vec3 dtsInstanceState;`,
   );
   shader.vertexShader = shader.vertexShader
     .replace(
@@ -1191,7 +1190,7 @@ function injectAnimatedInstances(
     }
     attribute vec3 dtsInstanceUV0;
     attribute vec3 dtsInstanceUV1;
-    varying vec4 vDtsInstanceState;
+    varying vec3 vDtsInstanceState;
   `,
   );
   shader.vertexShader = insertAfterChunk(
@@ -1207,7 +1206,7 @@ function injectAnimatedInstances(
     shader.fragmentShader,
     "common",
     `    uniform highp sampler2DArray dtsSkinArray;
-    varying vec4 vDtsInstanceState;
+    varying vec3 vDtsInstanceState;
   `,
   );
   shader.fragmentShader = shader.fragmentShader.replace(

@@ -122,8 +122,8 @@ export interface ExtractPlan {
   unchanged: string[];
   /**
    * Files in outDir the archive no longer has — stale sources plus the
-   * derived files of any removed or changed source (so it gets
-   * reconverted).
+   * derived files of any removed or changed source (so it gets reconverted).
+   * Local rendering companions survive archive updates.
    */
   remove: string[];
 }
@@ -154,7 +154,10 @@ export async function planExtract(
     }
   }
   for (const file of existing) {
-    if (!keep.has(file)) plan.remove.push(file);
+    // A companion directory can be authored alongside the extracted archive.
+    if (!keep.has(file) && !/(?:^|\/)@[^/]+\.[^/]+\//.test(file)) {
+      plan.remove.push(file);
+    }
   }
   plan.remove.sort();
   return plan;

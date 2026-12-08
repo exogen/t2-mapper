@@ -5,7 +5,8 @@ import {
   type Material,
   type Object3D,
 } from "three";
-import { selectDebugMode, settingsStore } from "../state/settingsStore";
+import { selectDebugMode } from "../graphicsSettings";
+import { settingsStore } from "../state/settingsStore";
 import { reaction } from "./storeReaction";
 import { WorldLabel } from "./worldLabel";
 

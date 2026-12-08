@@ -94,6 +94,7 @@ export interface PackageState {
 }
 
 export interface RuntimeState {
+  materialColors: Map<string, number[]>;
   methods: CaseInsensitiveMap<CaseInsensitiveMap<MethodStack>>;
   functions: CaseInsensitiveMap<FunctionStack>;
   packages: CaseInsensitiveMap<PackageState>;

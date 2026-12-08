@@ -1,4 +1,11 @@
-import { BufferGeometry, Mesh, Object3D, Plane, Vector3 } from "three";
+import {
+  BufferGeometry,
+  Mesh,
+  Object3D,
+  Plane,
+  Vector3,
+  type Box3,
+} from "three";
 import { buildDTSGeometry, shareDTSGeometry } from "./dtsGeometry";
 import { DTSObject, DTSShape } from "./dtsModel";
 import { DTSMeshType, type DTSMeshData, type DTSShapeData } from "./dtsTypes";
@@ -40,9 +47,16 @@ function collisionGeometries(source: DTSMeshData): BufferGeometry[] {
   return geometries;
 }
 
+/** A convex Torque hull that can refresh its pose independently of draws. */
+export abstract class ShapeCollisionMesh extends Mesh {
+  readonly staticPose?: { root: Object3D; localBox: Box3 };
+
+  abstract updateForCollision(updatedTransforms?: Set<Object3D>): boolean;
+}
+
 /** A collision-only view of a complete DTS mesh, independent of rendering's
  * material partitions, hidden detail groups, billboards, and merge vertices. */
-export class DTSCollisionMesh extends Mesh {
+export class DTSCollisionMesh extends ShapeCollisionMesh {
   readonly source: DTSMeshData;
   readonly object: DTSObject;
   private readonly frames: BufferGeometry[];
@@ -159,6 +173,33 @@ export function getDTSCollisionMeshes(
   };
   visit(root);
   return meshes;
+}
+
+type ShapeCollisionFactory = (
+  type: "TSStatic" | "ShapeBase",
+  query: "collision" | "ray",
+) => ShapeCollisionMesh[];
+const bakedShapeCollision = new WeakMap<Object3D, ShapeCollisionFactory>();
+
+export function bindShapeCollisionFactory(
+  root: Object3D,
+  factory: ShapeCollisionFactory,
+): void {
+  bakedShapeCollision.set(root, factory);
+}
+
+/** Read the authored hulls on a shape instance, irrespective of its asset format. */
+export function getShapeCollisionMeshes(
+  root: Object3D,
+  type: "TSStatic" | "ShapeBase",
+  query: "collision" | "ray" = "ray",
+): ShapeCollisionMesh[] {
+  const baked = bakedShapeCollision.get(root);
+  if (baked) return baked(type, query);
+  if (root instanceof DTSShape) return getDTSCollisionMeshes(root, type, query);
+  return root.children.flatMap((child) =>
+    getShapeCollisionMeshes(child, type, query),
+  );
 }
 
 const hullCache = new WeakMap<BufferGeometry, Plane[]>();

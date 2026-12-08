@@ -30,6 +30,7 @@ import {
   replaceWithShapeMaterial,
   disposeClonedScene,
 } from "./playbackUtils";
+import { loadBitmapTextureInstance } from "../assets/bitmapTextures";
 
 vi.mock("../loaders", () => ({
   textureToUrl: (name: string) => `/textures/${name}`,
@@ -38,13 +39,13 @@ vi.mock("../assets/bitmapTextures", async (original) => {
   const utilities = await original<typeof import("../assets/bitmapTextures")>();
   return {
     ...utilities,
-    loadBitmapTextureInstance: (
-      resolve: string | (() => readonly string[]),
-    ) => {
-      const texture = new Texture();
-      texture.name = typeof resolve === "string" ? resolve : resolve()[0];
-      return texture;
-    },
+    loadBitmapTextureInstance: vi.fn(
+      (resolve: string | (() => readonly string[])) => {
+        const texture = new Texture();
+        texture.name = typeof resolve === "string" ? resolve : resolve()[0];
+        return texture;
+      },
+    ),
   };
 });
 
@@ -231,6 +232,26 @@ describe("native tree materials in the viewer", () => {
     const material = replaceWithShapeMaterial(source, 1)
       .material as MeshLambertMaterial;
     expect(material.map!.generateMipmaps).toBe(false);
+  });
+
+  it.each([
+    [0, { mipmaps: true }],
+    [DTSMaterialFlags.MipMapZeroBorder, undefined],
+    [
+      DTSMaterialFlags.MipMapZeroBorder | DTSMaterialFlags.NoMipMap,
+      { mipmaps: false },
+    ],
+  ])("keeps KTX2 compressed when flags %i permit it", (flags, compressed) => {
+    const source = createDTSMaterial({
+      ...createDTSTestShape().materials[0],
+      name: "bark.ktx2",
+      flags,
+    });
+    const { material } = replaceWithShapeMaterial(source, 1);
+    expect(vi.mocked(loadBitmapTextureInstance).mock.lastCall?.[4]).toEqual(
+      compressed,
+    );
+    material.dispose();
   });
 });
 

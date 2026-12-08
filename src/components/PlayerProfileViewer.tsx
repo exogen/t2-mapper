@@ -1,6 +1,8 @@
 import { useEffect, useRef } from "react";
 import type { T2ProfileView } from "../../relay/accountTypes";
-import { useStore } from "zustand";
+import { shallow } from "zustand/shallow";
+import { useStoreWithEqualityFn } from "zustand/traditional";
+import { selectTexturePreferences } from "../graphicsSettings";
 import { settingsStore } from "../state/settingsStore";
 import styles from "./PlayerProfileViewer.module.css";
 
@@ -13,7 +15,11 @@ export function PlayerProfileViewer({
   playerName: string;
 }) {
   const containerRef = useRef<HTMLDivElement>(null);
-  const hdTexturesEnabled = useStore(settingsStore, (s) => s.hdTexturesEnabled);
+  const texturePreferences = useStoreWithEqualityFn(
+    settingsStore,
+    selectTexturePreferences,
+    shallow,
+  );
   const { bodyType, skin, armor, pack, weapon } = profile;
   useEffect(() => {
     const container = containerRef.current!;
@@ -39,7 +45,7 @@ export function PlayerProfileViewer({
       cancelled = true;
       viewer?.dispose();
     };
-  }, [bodyType, skin, armor, pack, weapon, hdTexturesEnabled]);
+  }, [bodyType, skin, armor, pack, weapon, texturePreferences]);
 
   return (
     <div

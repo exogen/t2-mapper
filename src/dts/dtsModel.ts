@@ -169,6 +169,18 @@ export class DTSMesh extends Mesh implements NativeMesh {
     this.unprocessedGeometry = processor ? this.geometry : undefined;
     this.refreshProcessedGeometry();
   }
+  /** Display a fixed replacement for a rigid mesh. Its owner shares and
+   * disposes the surface. Detail visibility and the node transform still apply. */
+  setStaticGeometryOverride(geometry?: BufferGeometry): void {
+    this.setGeometryProcessor();
+    if (geometry) {
+      this.unprocessedGeometry = this.geometry;
+      this.geometry = geometry;
+    }
+  }
+  get hasStaticGeometryOverride(): boolean {
+    return !!this.unprocessedGeometry && !this.geometryProcessor;
+  }
   restoreNativeGeometry(): void {
     if (this.unprocessedGeometry) this.geometry = this.unprocessedGeometry;
   }
@@ -749,9 +761,13 @@ const materialStates = new WeakMap<
 >();
 function cloneMaterial<T extends Material>(source: T): T {
   const material = source.clone();
+  copyDTSVisibilityState(source, material);
+  return material;
+}
+/** A replacement created during a fade must retain the authored opaque/blended state. */
+export function copyDTSVisibilityState(source: Material, material: Material) {
   const original = materialStates.get(source);
   if (original) materialStates.set(material, original);
-  return material;
 }
 function cloneMaterials<T extends Material>(material: T | T[]): T | T[] {
   return Array.isArray(material)
@@ -811,8 +827,21 @@ const cameraSettings = new WeakMap<
 const BOUNDS_RADIUS_SCALE = 1.25;
 const BOUNDS_RADIUS_MARGIN = 1;
 let cullCamera: Camera | null = null;
+export interface DTSShadowCull {
+  frusta: readonly Frustum[];
+  /** Direction the light travels, from the caster toward receivers. */
+  direction: Vector3;
+  /** World-space allowance for the shadow filter and normal bias. */
+  padding: number;
+}
+let sunShadowCull: DTSShadowCull | undefined;
+const sunPlaneRates: number[] = [];
+let sunCasterDepth = 0;
+let culledAncestorDepth = 0;
 /** Shapes posed for their reach above the one updating (see reachBounds). */
 let reachDepth = 0;
+const cameraHiddenShapes = new WeakSet<DTSShape>();
+const sunShadowCasters = new Set<DTSShape>();
 const cullFrustum = new Frustum(),
   cullMatrix = new Matrix4(),
   cullSphere = new Sphere();
@@ -820,14 +849,17 @@ const cullFrustum = new Frustum(),
 /**
  * Frustum-cull DTS shapes in the scene matrix updates made until the next
  * call (null stops culling). A shape outside the camera's view isn't drawn;
- * unless its reach is in view (see DTSShape.reachBounds), its own nodes and
- * meshes also skip the matrix pass, while what's attached to it (sounds,
- * mounted images and riders) stays current. Set it around the
- * main render only: other renders (previews, shadow silhouettes) see every
- * shape.
+ * its own nodes and meshes skip the matrix pass unless its projected shadow
+ * is in view or it can cast into an active sun cascade. Attachments stay
+ * current in either case. Set it around the main render only.
  */
-export function setDTSCullCamera(camera: Camera | null): void {
+export function setDTSCullCamera(
+  camera: Camera | null,
+  shadowCull?: DTSShadowCull,
+): void {
   cullCamera = camera;
+  sunShadowCull = camera ? shadowCull : undefined;
+  sunShadowCasters.clear();
   if (!camera) return;
   camera.updateWorldMatrix(true, false);
   cullFrustum.setFromProjectionMatrix(
@@ -835,7 +867,66 @@ export function setDTSCullCamera(camera: Camera | null): void {
       camera.projectionMatrix,
       camera.matrixWorldInverse,
     ),
+    camera.coordinateSystem,
+    camera.reversedDepth,
   );
+  if (shadowCull) {
+    for (let i = 0; i < cullFrustum.planes.length; i++)
+      sunPlaneRates[i] = cullFrustum.planes[i].normal.dot(shadowCull.direction);
+  }
+}
+
+/** Check the swept bounds against the camera frustum, keeping borderline casters. */
+function canShadowView(sphere: Sphere, padding: number): boolean {
+  let enter = 0;
+  let exit = Infinity;
+  for (let i = 0; i < cullFrustum.planes.length; i++) {
+    // The centre may enter an expanded plane at some distance along the light
+    // ray. All six planes must allow at least one common distance.
+    const distance = cullFrustum.planes[i].distanceToPoint(sphere.center);
+    const clearance = distance + sphere.radius + padding;
+    const rate = sunPlaneRates[i];
+    if (rate > 0) enter = Math.max(enter, -clearance / rate);
+    else if (rate < 0) exit = Math.min(exit, -clearance / rate);
+    else if (clearance < 0) return false;
+    if (enter > exit) return false;
+  }
+  return true;
+}
+
+function suspendDormantShadows(node: Object3D, suspended: Object3D[]): void {
+  for (const child of node.children) {
+    if (!child.visible || child instanceof DTSShape) continue;
+    if (child.castShadow) {
+      child.castShadow = false;
+      suspended.push(child);
+    }
+    suspendDormantShadows(child, suspended);
+  }
+}
+
+/** The renderer has already built the camera's draw list when shadows run. */
+export function withDTSShadowCasters(render: () => void): void {
+  if (!sunShadowCasters.size) return render();
+  const revealed: DTSShape[] = [];
+  const suspended: Object3D[] = [];
+  try {
+    for (const caster of sunShadowCasters) {
+      // A mounted caster can be visible to the light through culled ancestors.
+      for (let node: Object3D | null = caster; node; node = node.parent) {
+        if (node.visible) continue;
+        if (!(node instanceof DTSShape) || !cameraHiddenShapes.has(node)) break;
+        node.visible = true;
+        revealed.push(node);
+        // The mount's pose is current. The dormant carrier's meshes may be stale.
+        if (node.dormant) suspendDormantShadows(node, suspended);
+      }
+    }
+    render();
+  } finally {
+    for (const shape of revealed) shape.visible = false;
+    for (const mesh of suspended) mesh.castShadow = true;
+  }
 }
 
 /** Supply render settings without visiting every shape or changing overrides. */
@@ -908,6 +999,8 @@ export class DTSShape extends LOD {
    */
   reachBounds: ((camera: Camera, target: Sphere) => Sphere | null) | null =
     null;
+  /** Eligibility for the sun shadow pass, including meshes on mounted shapes. */
+  castsSunShadow = false;
   /**
    * Outside the cull camera's view at the last matrix pass (see
    * setDTSCullCamera). Culling owns `visible`: a culled shape clears it.
@@ -961,8 +1054,8 @@ export class DTSShape extends LOD {
     this.shapeObjects = undefined;
     this.hierarchy = new DTSHierarchy(this);
     this.meshBatches = undefined;
-    // Culling hid the source, not the copy.
-    if (source.culled) this.visible = true;
+    // Undo camera-owned visibility on the copy.
+    if (cameraHiddenShapes.has(source)) this.visible = true;
     return this;
   }
   /**
@@ -995,36 +1088,57 @@ export class DTSShape extends LOD {
       this.matrixWorldNeedsUpdate = false;
       force = true;
     }
-    const culled = cullCamera !== null && this.outsideCullFrustum();
+    const sphere = cullCamera ? this.boundingSphere(cullSphere) : null;
+    const culled = sphere !== null && !cullFrustum.intersectsSphere(sphere);
     if (culled !== this.culled) {
       this.culled = culled;
-      this.visible = !culled;
+      if (culled && this.visible) {
+        cameraHiddenShapes.add(this);
+        this.visible = false;
+      } else if (!culled && cameraHiddenShapes.delete(this)) {
+        this.visible = true;
+      }
     }
+    const shadowCull = sunShadowCull;
+    const castsSunShadow =
+      shadowCull !== undefined && (this.castsSunShadow || sunCasterDepth > 0);
+    const trackCulledAncestor = culled && shadowCull !== undefined;
+    const inSunShadow =
+      castsSunShadow &&
+      (culled || culledAncestorDepth > 0) &&
+      (sphere === null ||
+        (shadowCull.frusta.some((frustum) =>
+          frustum.intersectsSphere(sphere),
+        ) &&
+          canShadowView(sphere, shadowCull.padding)));
+    if (inSunShadow) sunShadowCasters.add(this);
+    else if (sunShadowCasters.size) sunShadowCasters.delete(this);
     const posedForReach = culled && (reachDepth > 0 || this.reachInView());
-    this.dormant = culled && !posedForReach;
-    if (this.dormant) {
-      this.staleContent = true;
-      this.updateAttachedMatrixWorld();
-      return;
-    }
-    // Queries and track writes while dormant could leave any node behind.
-    if (this.staleContent) {
-      this.staleContent = false;
-      this.catchUpPose?.();
-      force = true;
-    }
-    // Not drawn, so the renderer won't select its detail: do it here, so
-    // the posed meshes are the ones it would draw.
-    if (posedForReach) {
-      this.update(cullCamera!);
-      reachDepth++;
-    }
+    this.dormant = culled && !posedForReach && !inSunShadow;
+    if (castsSunShadow) sunCasterDepth++;
+    if (trackCulledAncestor) culledAncestorDepth++;
+    if (posedForReach) reachDepth++;
     try {
+      if (this.dormant) {
+        this.staleContent = true;
+        this.updateAttachedMatrixWorld();
+        return;
+      }
+      // Queries and track writes while dormant could leave any node behind.
+      if (this.staleContent) {
+        this.staleContent = false;
+        this.catchUpPose?.();
+        force = true;
+      }
+      // The camera skips this root, which normally selects its mesh detail.
+      if (culled || inSunShadow) this.update(cullCamera!);
       const children = this.children;
       for (let i = 0, n = children.length; i < n; i++)
         children[i].updateMatrixWorld(force);
     } finally {
       if (posedForReach) reachDepth--;
+      if (trackCulledAncestor) culledAncestorDepth--;
+      if (castsSunShadow) sunCasterDepth--;
     }
   }
   /**
@@ -1040,10 +1154,6 @@ export class DTSShape extends LOD {
       (this.data.radius * BOUNDS_RADIUS_SCALE + BOUNDS_RADIUS_MARGIN) *
       this.matrixWorld.getMaxScaleOnAxis();
     return target;
-  }
-  private outsideCullFrustum(): boolean {
-    const sphere = this.boundingSphere(cullSphere);
-    return sphere !== null && !cullFrustum.intersectsSphere(sphere);
   }
   private reachInView(): boolean {
     const sphere = this.reachBounds?.(cullCamera!, cullSphere);
@@ -1281,7 +1391,10 @@ export class DTSShape extends LOD {
       if (!wasVisible) detailGroup.updateMatrixWorld(true);
       if (object && !object.visible) continue;
       if (!mesh.visible) continue;
-      if (mesh instanceof DTSMesh) mesh.restoreNativeGeometry();
+      if (mesh instanceof DTSMesh) {
+        if (mesh.hasStaticGeometryOverride) continue;
+        mesh.restoreNativeGeometry();
+      }
       const dynamic =
         binding.source.sorted ||
         binding.source.numFrames > 1 ||
@@ -1726,4 +1839,6 @@ export interface DTSModel {
   materials: DTSMaterial[];
   data: DTSShapeData;
   bounds: Box3;
+  bakedCollision?: import("./dtsBakedCollision").BakedShapeCollision;
+  bakedTree?: import("./bakedStaticShape").BakedTreeShape;
 }

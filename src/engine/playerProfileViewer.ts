@@ -157,7 +157,7 @@ export function mountPlayerProfileViewer(
   } catch {
     return { dispose() {} };
   }
-  const assets = new SceneAssets();
+  const assets = new SceneAssets(() => renderer);
   const manager = new LoadingManager();
   manager.resolveURL = (url) => DefaultLoadingManager.resolveURL(url);
   manager.getHandler = (file) => DefaultLoadingManager.getHandler(file);

@@ -45,6 +45,7 @@ class Writer {
 export function createDTSTestBuffer(
   version = 24,
   detailName = "Detail1",
+  node = { name: "Root", translation: [0, 0, 0] },
 ): ArrayBuffer {
   if (version < 19) return createOldDTSTestBuffer(version, detailName);
   if (version > 26) throw new Error("fixture versions: 19–26");
@@ -83,7 +84,7 @@ export function createDTSTestBuffer(
   b.u16(0);
   b.u16(0);
   b.u16(32767);
-  a.floats(0, 0, 0);
+  a.floats(...node.translation);
   guard();
   if (version > 21) guard();
   if (version > 23) guard();
@@ -126,7 +127,7 @@ export function createDTSTestBuffer(
   a.ints(0, 3, 0);
   guard();
   guard();
-  for (const name of ["Root", "Triangle", detailName]) {
+  for (const name of [node.name, "Triangle", detailName]) {
     c.string(name);
     c.u8(0);
   }

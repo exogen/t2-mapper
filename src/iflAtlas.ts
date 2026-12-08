@@ -10,6 +10,7 @@ import {
   configureDTSImageTexture,
   createDTSImageAnimation,
   createDTSImageFrames,
+  dtsRequiresZeroBorderMipmaps,
   type DTSImageAnimation,
   type DTSImageFrames,
 } from "./dts/dtsTextures";
@@ -27,6 +28,16 @@ import { sharedSceneAssets, type SceneAssets } from "./assets/sceneAssets";
 
 // Cache in-flight work too: simultaneous spawns must not build duplicate atlases.
 const iflCache = {};
+const iflFrameSources = new WeakMap<
+  Texture,
+  Readonly<{ url: string; packed: boolean }>
+>();
+
+/** Packed frames share an image Source, but each sampler has its own albedo URL. */
+export function getIflFrameSource(texture: Texture | null | undefined) {
+  return texture ? iflFrameSources.get(texture) : undefined;
+}
+
 type FrameList = Awaited<ReturnType<typeof loadImageFrameList>>;
 interface AtlasSources {
   entries: FrameList;
@@ -116,10 +127,11 @@ async function buildFrames(
     ),
   );
   assets.signal.throwIfAborted();
-  // An atlas cannot tile or preserve differently sized frames. Keep those
-  // as ordinary textures, with separate sampler state from the image cache.
+  // Tileable or differently sized frames and per-frame zero borders need
+  // individual texture samplers.
   const individual =
     !!(flags & (DTSMaterialFlags.SWrap | DTSMaterialFlags.TWrap)) ||
+    dtsRequiresZeroBorderMipmaps(flags) ||
     textures.some(
       (texture) =>
         (texture.image as ImageBitmap).width !==
@@ -133,13 +145,18 @@ async function buildFrames(
       )
     : packFrames(textures);
   const byName = new Map(
-    Array.from(urls.keys(), (name, i) => [name, frames[i]]),
+    Array.from(urls, ([name, url], i) => {
+      const texture = frames[i];
+      iflFrameSources.set(texture, { url, packed: !individual });
+      return [name, texture] as const;
+    }),
   );
   return createDTSImageFrames(entries, (name) => byName.get(name)!);
 }
 
 function disposeIflFrames({ frames }: DTSImageFrames): void {
   for (const texture of new Set(frames.map((frame) => frame.texture))) {
+    iflFrameSources.delete(texture);
     texture.dispose();
     // DTS instances can still reference a frame while its replacement loads.
     texture.source = new Source(null);

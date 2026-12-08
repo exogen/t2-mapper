@@ -2,9 +2,45 @@ import { describe, expect, it } from "vitest";
 import { AnimationMixer, Matrix4, Quaternion, Vector3 } from "three";
 import { buildDTS } from "./dtsBuilder";
 import { DTS_BASIS } from "./dtsGeometry";
-import { getDTSImageMountTransform } from "./dtsMount";
+import {
+  getDTSImageMountTransform,
+  getDTSObjectMountTransform,
+} from "./dtsMount";
 import { createDTSRigidTestShape, createDTSSequence } from "./dtsTestFixtures";
 import { getImageMountOffset } from "../stream/imageMount";
+
+describe("default object mount transform", () => {
+  it("composes the mount and its parent in mission object axes", () => {
+    const data = createDTSRigidTestShape();
+    data.names[data.nodes[1].nameIndex] = "mOuNt0";
+    data.defaultTranslations = new Float32Array([10, -3, 7, 0, 2, 5]);
+    data.defaultRotations = new Int16Array([
+      0, 0, -23170, 23170, -23170, 0, 0, 23170,
+    ]);
+
+    const { position, quaternion } = getDTSObjectMountTransform(data, 0)!;
+    expect(position[0]).toBeCloseTo(-3);
+    expect(position[1]).toBeCloseTo(12);
+    expect(position[2]).toBeCloseTo(8);
+    const expected = new Quaternion()
+      .setFromAxisAngle(new Vector3(0, 1, 0), Math.PI / 2)
+      .multiply(
+        new Quaternion().setFromAxisAngle(new Vector3(0, 0, 1), Math.PI / 2),
+      );
+    expect(Math.abs(new Quaternion(...quaternion).dot(expected))).toBeCloseTo(
+      1,
+    );
+    expect(getDTSObjectMountTransform(data, 1)).toBeUndefined();
+  });
+
+  it("uses the repair node for the last slot", () => {
+    const data = createDTSRigidTestShape();
+    data.names[data.nodes[1].nameIndex] = "AIRepairNode";
+
+    expect(getDTSObjectMountTransform(data, 31)).toBeDefined();
+    expect(getDTSObjectMountTransform(data, 32)).toBeUndefined();
+  });
+});
 
 describe("engine image mount transform", () => {
   it("accumulates defaults from the grip toward the root before inversion", () => {

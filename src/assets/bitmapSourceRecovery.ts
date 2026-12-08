@@ -1,5 +1,6 @@
 import type { Texture } from "three";
 import { markTextureSamplerUpdate } from "../textureUtils";
+import { bindBitmapSamplerSource } from "./dtsTextureSampler";
 
 type BitmapSource = Texture["source"];
 
@@ -66,7 +67,7 @@ export function repairBitmapSource(
     release(registration);
     // Preserve samplers retargeted to a skin/fallback since the failed load.
     if (!texture || texture.source !== source) continue;
-    texture.source = loaded.source;
+    bindBitmapSamplerSource(texture, loaded);
     markTextureSamplerUpdate(texture);
   }
 }

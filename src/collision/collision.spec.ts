@@ -76,6 +76,29 @@ describe("terrainHeightAt", () => {
       expect(terrainHeightAt(x, y)).toBeCloseTo(hit.point[2], 2);
     }
   });
+
+  it("returns the contact slope on each side of both diagonals, including repeated tiles", () => {
+    const heightMap = flatHeightMap(0);
+    // Two adjoining 8 m squares. Both diagonals have a sharp crease.
+    heightMap.set([0, 8 * 32, 4 * 32], 128 * TERRAIN_SIZE + 128);
+    heightMap.set([16 * 32, 0, 24 * 32], 129 * TERRAIN_SIZE + 128);
+    setTerrainCollisionData({ heightMap, squareSize: 8 });
+    const slope = { x: 0, y: 0 };
+    for (const [x, y, dx, dy] of [
+      [4.05, 4, 1, -1],
+      [3.95, 4, -2, 2],
+      [11.95, 4, -0.5, -1],
+      [12.05, 4, 3, 2.5],
+    ]) {
+      for (const tile of [-1, 0, 1]) {
+        const worldX = x + tile * TERRAIN_SIZE * 8;
+        const height = terrainHeightAt(worldX, y, slope);
+        const hit = castTerrainRay([worldX, y, 100], [worldX, y, -100])!;
+        expect(height).toBeCloseTo(hit.point[2], 8);
+        expect(slope).toEqual({ x: dx, y: dy });
+      }
+    }
+  });
 });
 
 describe("camera clearance below terrain", () => {

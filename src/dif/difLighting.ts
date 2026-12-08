@@ -189,13 +189,16 @@ export class DIFLighting {
     const next = alarm && this.model.interior.hasAlarmState;
     if (next === this.alarmState) return false;
     this.alarmState = next;
-    for (const material of this.materials) {
-      const index = next
-        ? material.alarmLightMapIndex
-        : material.normalLightMapIndex;
-      this.assign(material, this.model.lightMaps[index] ?? null);
-    }
+    for (const material of this.materials)
+      this.assign(material, this.baseLightMap(material));
     return true;
+  }
+
+  baseLightMap(material: DIFMaterial): Texture | null {
+    const index = this.alarmState
+      ? material.alarmLightMapIndex
+      : material.normalLightMapIndex;
+    return this.model.lightMaps[index] ?? null;
   }
 
   hasAnimatedLightMap(material: DIFMaterial, alarm: boolean): boolean {

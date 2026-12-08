@@ -32,12 +32,13 @@ import {
   type ColorGrade,
   type ColorGradePreset,
   type GraphicsEffect,
-} from "../graphicsEffects";
-import type {
-  GraphicsEffects,
-  GraphicsEffectsStore,
-} from "../state/graphicsEffectsStore";
+  type GraphicsEffects,
+  hasDisplayAdjustments,
+} from "../graphicsSettings";
+import type { GraphicsEffectsStore } from "../state/graphicsEffectsStore";
 import { createLogger } from "../logger";
+import { ColorAdjustmentEffect } from "./colorAdjustmentEffect";
+import { renderSceneWithToneMapping } from "./sceneToneMapping";
 import { createCrtPhosphorMask } from "./stylizedPostEffects";
 import type { ColorGradeLutCache } from "./colorGradeLutCache";
 import {
@@ -215,6 +216,7 @@ export function createGamePostProcessing(
   let compositePass: RetainedEffectPass | undefined;
   const active = new Map<GraphicsEffect, EffectControl>();
   let grade: LUT3DEffect | undefined;
+  let correction: ColorAdjustmentEffect | undefined;
   let lut: Data3DTexture | undefined;
   let requestedGrade: ColorGrade = "off";
   let gradeStatus: GraphicsEffects["gradeStatus"] = "idle";
@@ -234,7 +236,7 @@ export function createGamePostProcessing(
           ? capture + input + output
           : null,
       estimatedLutTextureBytes: lut ? estimateTextureBytes(lut) : 0,
-      activeEffects: active.size,
+      activeEffects: active.size + Number(!!correction),
       // Bloom/blur own additional targets. This gauge makes the limited
       // public composer accounting explicit instead of reporting a total.
       effectsWithUncountedTargets:
@@ -361,6 +363,15 @@ export function createGamePostProcessing(
       // Bloom reads the input highlights before the display-space grade.
       effects.splice(active.has("bloom") ? 1 : 0, 0, grade);
     }
+    if (hasDisplayAdjustments(settings.adjustments)) {
+      correction ??= new ColorAdjustmentEffect();
+      correction.setAdjustments(settings.adjustments);
+      // Correct the bloomed frame before the optional look LUT.
+      effects.splice(active.has("bloom") ? 1 : 0, 0, correction);
+    } else if (correction) {
+      correction.dispose();
+      correction = undefined;
+    }
     const tiltShift = active.get("tiltShift")?.effect;
     // Bloom and chromatic aberration sample the pass input, so they need
     // the blurred scene as a texture. Other effects can share the blur pass.
@@ -387,7 +398,7 @@ export function createGamePostProcessing(
       const frame = sourceFrame.value;
       if (!compositePass || !frame.image.width || !frame.image.height)
         return false;
-      renderer.render(scene, camera);
+      renderSceneWithToneMapping(renderer, scene, camera, settings);
       renderer.copyFramebufferToTexture(frame);
       const autoClear = renderer.autoClear;
       renderer.autoClear = false;
@@ -418,6 +429,7 @@ export function createGamePostProcessing(
       sourceFrame.value.dispose();
       for (const { effect } of active.values()) effect.dispose();
       active.clear();
+      correction?.dispose();
       grade?.dispose();
       lut?.dispose();
       grade = undefined;

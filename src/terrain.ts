@@ -1,6 +1,12 @@
 /** Terrain grid size in squares — the .ter heightfield is TERRAIN_SIZE². */
 export const TERRAIN_SIZE = 256;
 
+/** Albedo repetitions across one terrain block. */
+export const TERRAIN_BASE_REPEATS = 32;
+
+/** Surveyed width of the macro normal at 1× tiling. */
+export const TERRAIN_MACRO_NORMAL_METRES = 90;
+
 /**
  * Lightmap texels per terrain square, matching stock Tribes 2. At the usual
  * 8 m squares this is a 512 texel map at 4 m per texel.

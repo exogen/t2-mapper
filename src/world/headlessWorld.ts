@@ -41,7 +41,11 @@ import {
   unregisterPlayerShapeCollider,
 } from "../collision/worldCollision";
 import { setTerrainCollisionData } from "../collision/terrainCollision";
-import { getActualResourceKey, getWinningSourcePath } from "../manifest";
+import {
+  getActualResourceKey,
+  getAssetCompanionPath,
+  getWinningSourcePath,
+} from "../manifest";
 import { ASSET_BASE_DIR, shapeResourcePath } from "../resourcePaths";
 import { parseTerrainBuffer } from "../terrain";
 import { createLogger } from "../logger";
@@ -66,9 +70,14 @@ import {
   OCCLUDER_SHAPE_TYPES,
   staticShapeColliderMeshes,
 } from "./colliderPolicy";
-import { loadDtsData, loadDtsScene } from "../dts/nodeDts";
+import {
+  loadBakedShapeCollision,
+  loadDtsData,
+  loadDtsScene,
+} from "../dts/nodeDts";
 import { shapeSequenceSources } from "../dts/shapeSequenceSources";
-import { getDTSCollisionMeshes } from "../dts/dtsCollision";
+import { getShapeCollisionMeshes } from "../dts/dtsCollision";
+import { bindBakedShapeCollision } from "../dts/dtsBakedCollision";
 import { createDIFModel, type DIFModel } from "../dif/difLoader";
 
 import {
@@ -181,10 +190,11 @@ export class HeadlessWorld {
   /** Resolve a game resource to a local file, mirroring the browser's
    *  `getUrlForPath` (including its fuzzy resource-key matching). */
   private localPath(resourcePath: string): string {
-    return path.join(
-      this.assetRoot,
-      getWinningSourcePath(getActualResourceKey(resourcePath)),
-    );
+    return path.join(this.assetRoot, this.sourcePath(resourcePath));
+  }
+
+  private sourcePath(resourcePath: string): string {
+    return getWinningSourcePath(getActualResourceKey(resourcePath));
   }
 
   /**
@@ -430,13 +440,21 @@ export class HeadlessWorld {
         : (entity.shapeHint ?? entity.dataBlock);
     if (!shapeName) return;
 
-    const file = this.shapeFile(shapeName);
-    const shape = await this.loadOrWarn(file, shapeName);
-    if (!shape) return;
+    const sourcePath = this.sourcePath(shapeResourcePath(shapeName));
+    const companionPath = getAssetCompanionPath(sourcePath, ".glb");
+    const baked = companionPath
+      ? await loadBakedShapeCollision(path.join(this.assetRoot, companionPath))
+      : undefined;
+    const instance = baked
+      ? new Group()
+      : (
+          await this.loadOrWarn(
+            path.join(this.assetRoot, sourcePath),
+            shapeName,
+          )
+        )?.clone(true);
+    if (!instance) return;
 
-    // Statics keep their DTS hierarchy (GenericShape renders the cloned
-    // scene as-is and traverses it), so clone rather than flatten.
-    //
     // Placement comes from the ENTITY, never from `sceneData.transform`
     // — including for TSStatic. Shapes are positioned entities: the
     // stream carries their position in Torque space and
@@ -455,8 +473,8 @@ export class HeadlessWorld {
     const model = new Group();
     model.rotation.set(0, SHAPE_MODEL_ROTATION_Y, 0);
     root.add(model);
-    const instance = shape.clone(true);
     model.add(instance);
+    if (baked) bindBakedShapeCollision(instance, baked);
 
     const meshes = staticShapeColliderMeshes({
       root: instance,
@@ -464,7 +482,7 @@ export class HeadlessWorld {
       // maps unknown classNames to StaticShape, so match that.
       type: className === "TSStatic" ? "TSStatic" : "StaticShape",
     });
-    const playerMeshes = getDTSCollisionMeshes(
+    const playerMeshes = getShapeCollisionMeshes(
       instance,
       className === "TSStatic" ? "TSStatic" : "ShapeBase",
       "collision",

@@ -29,6 +29,7 @@ void main() {
   renderSpin += particleSpinRate * renderDelta;
 #endif
 
+  vec4 eye;
   if (uOrientParticles) {
     if (length(orientDir) < 0.0001) {
       // V12: don't render oriented particles with zero velocity.
@@ -43,13 +44,10 @@ void main() {
 
     // V12 maps U along dir (velocity) — match by using quadCorner.x for dir.
     vec3 offset = dir * quadCorner.x + crossDir * quadCorner.y;
-    worldPos += offset * particleSize;
-
-    gl_Position = projectionMatrix * viewMatrix * vec4(worldPos, 1.0);
+    eye = viewMatrix * vec4(worldPos + offset * particleSize, 1.0);
   } else {
     // Standard camera-facing billboard.
-    vec3 viewPos = (modelViewMatrix * vec4(renderPosition, 1.0)).xyz;
-
+    eye = modelViewMatrix * vec4(renderPosition, 1.0);
     // Apply spin rotation to quad corner.
     float c = cos(renderSpin);
     float s = sin(renderSpin);
@@ -59,16 +57,13 @@ void main() {
     );
 
     // Offset in view space (camera-facing billboard).
-    viewPos.xy += rotated * particleSize;
-
-    gl_Position = projectionMatrix * vec4(viewPos, 1.0);
+    eye.xy += rotated * particleSize;
   }
+  setEffectFog(eye);
+  gl_Position = projectionMatrix * eye;
 }
 `;
 
-// No fog: ParticleEmitter::renderObject (FUN_00623cb0 → FUN_006241d0) draws
-// each particle with its raw colour and no haze or GL fog. Distant particles
-// disappear only because the camera's far plane is visibleDistance.
 export const particleFragmentShader = /* glsl */ `
 uniform sampler2D particleTexture;
 uniform bool hasTexture;
@@ -85,5 +80,7 @@ void main() {
     gl_FragColor = vColor;
   }
   gl_FragColor.a *= debugOpacity;
+  if (gl_FragColor.a <= 0.0) discard;
+  #include <fog_fragment>
 }
 `;

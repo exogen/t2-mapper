@@ -52,7 +52,11 @@ import { collisionState } from "../collision/collisionContext";
 // runtime (15 modules and a 0.2MB generated parser) into every
 // consumer. The demo/live path takes its scene objects from GHOSTS
 // and never interprets a line of TorqueScript.
-import { ghostToSceneObject, updateSkyFromGhost } from "../scene/ghostToScene";
+import {
+  ghostToSceneObject,
+  sunFromGhost,
+  updateSkyFromGhost,
+} from "../scene/ghostToScene";
 import type { SkyWeather } from "../scene/skyWeather";
 import { updateInteriorAlarm } from "../scene/interiorAlarm";
 import { getImageMountOffset } from "./imageMount";
@@ -2661,6 +2665,12 @@ export abstract class StreamEngine implements StreamingPlayback {
         }
         entity.sceneData = sceneObj;
       }
+    } else if (entity.sceneData?.className === "Sun" && ghost.parsedData) {
+      entity.sceneData = sunFromGhost(
+        ghostIndex,
+        ghost.parsedData,
+        entity.sceneData,
+      );
     } else if (entity.sceneData?.className === "Sky" && ghost.parsedData) {
       entity.sceneData = updateSkyFromGhost(
         entity.sceneData,

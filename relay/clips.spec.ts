@@ -589,6 +589,8 @@ it("trims camera data, generates its own title and serves a ready clip/checkpoin
   };
   body.take.graphicsEffects = {
     intensity: { bloom: 0.4, tiltShift: 0.6 },
+    toneMapping: "neutral",
+    adjustments: { exposure: 0.5, gamma: 1.1, highlightBlue: -0.25 },
     grade: { name: "Kodak Portra 160 NC", intensity: 0.5 },
   };
   const created = await save(f, body);

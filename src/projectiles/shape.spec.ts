@@ -4,6 +4,8 @@ import { createDTSSequence, createDTSTestShape } from "../dts/dtsTestFixtures";
 import { DTSSequenceFlags } from "../dts/dtsTypes";
 import type { DTSShape } from "../dts/dtsModel";
 import { effectLights } from "../engine/effectLights";
+import { GameEngine } from "../engine/gameEngine";
+import * as staticMaterials from "../engine/staticMaterials";
 import type { ShapeEntity } from "../state/gameEntityTypes";
 import { streamClock } from "../state/streamPlaybackStore";
 import {
@@ -65,6 +67,50 @@ it("switches an existing missile view from its casing to its exposed projectile"
   view.reset(entity);
   expect([exposed.visible, enclosed.visible]).toEqual([false, true]);
   view.dispose();
+});
+
+it("owns companion bindings only while the pooled missile and casing are active", () => {
+  const engine = new GameEngine();
+  const release = vi.fn();
+  const bind = vi
+    .spyOn(staticMaterials, "bindShapeCompanionMaterials")
+    .mockReturnValue(release);
+  const model = buildDTS(createDTSTestShape());
+  const entity: ShapeEntity = {
+    id: "missile",
+    className: "SeekerProjectile",
+    renderType: "Shape",
+    seekerCasing: true,
+  };
+  const view = createShapeProjectileView(
+    model,
+    entity,
+    1,
+    false,
+    () => true,
+    { model, shapeName: "weapon_missile_casement.dts" },
+    engine.sceneAssets,
+    engine,
+  );
+  try {
+    const [missile, casing] = view.root.children[0].children;
+    expect(bind).not.toHaveBeenCalled();
+    view.reset(entity);
+    view.reset(entity);
+    expect(bind.mock.calls).toEqual([
+      [engine, missile],
+      [engine, casing],
+    ]);
+    view.release();
+    expect(release).toHaveBeenCalledTimes(2);
+    view.reset(entity);
+    expect(bind).toHaveBeenCalledTimes(4);
+  } finally {
+    view.dispose();
+    engine.releaseSceneAssets();
+    bind.mockRestore();
+  }
+  expect(release).toHaveBeenCalledTimes(4);
 });
 
 it("waits for the render clock to reach missile ignition before lighting the projectile", () => {

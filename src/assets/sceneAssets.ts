@@ -1,9 +1,19 @@
-import type { LoadingManager } from "three";
+import type { LoadingManager, WebGLRenderer } from "three";
 import { runOwnedCleanups } from "../engine/runOwnedCleanups";
 
 /** The decoded resources owned by one rendered world. Detach its views and
  * effects before disposing the scope. The HTTP cache can still reuse files. */
 export class SceneAssets {
+  readonly currentRenderer?: () => WebGLRenderer | undefined;
+  /** The world scope also owns resources shared across texture-quality changes. */
+  readonly world: SceneAssets;
+  constructor(
+    currentRenderer?: () => WebGLRenderer | undefined,
+    world?: SceneAssets,
+  ) {
+    this.world = world ?? this;
+    this.currentRenderer = currentRenderer;
+  }
   private readonly controller = new AbortController();
   private readonly caches = new Map<
     object,
@@ -11,7 +21,7 @@ export class SceneAssets {
   >();
   private textureAssets?: SceneAssets;
   private reusableFrom?: SceneAssets;
-  private readonly textureListeners = new Set<() => void>();
+  private readonly textureListeners = new Set<(rebind: boolean) => void>();
 
   get signal(): AbortSignal {
     return this.controller.signal;
@@ -24,10 +34,13 @@ export class SceneAssets {
   /** External images have a shorter lifetime than world geometry and simulation. */
   get textures(): SceneAssets {
     this.signal.throwIfAborted();
-    return (this.textureAssets ??= new SceneAssets());
+    return (this.textureAssets ??= new SceneAssets(
+      this.currentRenderer,
+      this.world,
+    ));
   }
 
-  onTexturesChanged(reload: () => void): () => void {
+  onTexturesChanged(reload: (rebind: boolean) => void): () => void {
     this.signal.throwIfAborted();
     this.textureListeners.add(reload);
     return () => this.textureListeners.delete(reload);
@@ -39,8 +52,8 @@ export class SceneAssets {
     reuse?: (textures: SceneAssets) => boolean,
   ): () => void {
     let cleanup = start(this.textures);
-    const unsubscribe = this.onTexturesChanged(() => {
-      if (reuse?.(this.textures)) return;
+    const unsubscribe = this.onTexturesChanged((rebind) => {
+      if (!rebind && reuse?.(this.textures)) return;
       cleanup?.();
       cleanup = start(this.textures);
     });
@@ -51,14 +64,17 @@ export class SceneAssets {
     };
   }
 
-  refreshTextures(): void {
+  refreshTextures({ rebind = false } = {}): void {
     if (this.disposed) return;
     const previous = this.textureAssets;
-    const current = (this.textureAssets = new SceneAssets());
+    const current = (this.textureAssets = new SceneAssets(
+      this.currentRenderer,
+      this.world,
+    ));
     current.reusableFrom = previous;
     runOwnedCleanups([
       ...Array.from(this.textureListeners, (reload) => () => {
-        if (this.textureListeners.has(reload)) reload();
+        if (this.textureListeners.has(reload)) reload(rebind);
       }),
       () => {
         current.reusableFrom = undefined;

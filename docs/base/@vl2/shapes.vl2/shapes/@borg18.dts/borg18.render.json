@@ -1,0 +1,11 @@
+{
+  "version": 1,
+  "treeGround": true,
+  "treeSlots": {
+    "skins/oldwood": "wood",
+    "skins/branch5": "crown",
+    "skins/oldwoodbranch": "twigs",
+    "skins/branch4": "crown"
+  },
+  "shapeFeature": "trees"
+}

@@ -29,6 +29,8 @@ export interface EffectLight {
   intensity: number;
   /** Torque light radius. */
   radius: number;
+  /** Composite this light on baked receivers before mission fog. */
+  fogged?: boolean;
 }
 
 const _effectLights = new Set<EffectLight>();
@@ -52,6 +54,7 @@ export interface EffectLightConfig {
   color: { r: number; g: number; b: number };
   /** Anchor-local position of the light; the anchor origin by default. */
   offset?: Vector3;
+  fogged?: boolean;
 }
 
 /**
@@ -71,6 +74,7 @@ export function createEffectLight(
     color: new Color(config.color.r, config.color.g, config.color.b),
     intensity: initialIntensity,
     radius: config.radius,
+    fogged: config.fogged,
   };
   addEffectLight(light);
   return { light, dispose: () => removeEffectLight(light) };

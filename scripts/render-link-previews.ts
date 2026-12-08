@@ -61,7 +61,7 @@ async function writeEditor(
     build: {
       write: false,
       lib: {
-        entry: path.resolve(import.meta.dirname, "../src/linkPreviewEditor.ts"),
+        entry: path.resolve(import.meta.dirname, "lib/linkPreviewEditor.ts"),
         name: "MapGeniusPreviewEditor",
         formats: ["iife"],
       },

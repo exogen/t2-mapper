@@ -1,11 +1,35 @@
-import { describe, expect, it, afterEach } from "vitest";
+import { describe, expect, it, afterEach, vi } from "vitest";
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
-import { outputSampleRate, wavSampleRate } from "./convert";
+import {
+  convertChangedWavs,
+  convertWav,
+  outputSampleRate,
+  wavSampleRate,
+} from "./convert";
+
+const execFile = vi.hoisted(() =>
+  vi.fn<
+    (
+      file: string,
+      args: string[],
+    ) => Promise<{ stdout: string; stderr: string }>
+  >(),
+);
+vi.mock("node:child_process", async (importOriginal) => {
+  const original = await importOriginal<typeof import("node:child_process")>();
+  const { promisify } = await import("node:util");
+  return {
+    ...original,
+    execFile: Object.assign(vi.fn(), { [promisify.custom]: execFile }),
+  };
+});
 
 const dirs: string[] = [];
 afterEach(async () => {
+  vi.restoreAllMocks();
+  execFile.mockReset();
   await Promise.all(dirs.splice(0).map((d) => fs.rm(d, { recursive: true })));
 });
 
@@ -89,4 +113,68 @@ describe("wavSampleRate", () => {
     expect(await wavSampleRate(file)).toBeUndefined();
     expect(await wavSampleRate(path.join(dir, "missing.wav"))).toBeUndefined();
   });
+});
+
+it("retains the previous AAC file when ffmpeg fails after writing partial output", async () => {
+  const dir = await tempDir();
+  const source = path.join(dir, "sound.wav");
+  const output = path.join(dir, "sound.m4a");
+  const wav = wavHeader(22050);
+  await fs.writeFile(source, wav);
+  await fs.writeFile(output, "previous complete file");
+  vi.spyOn(console, "error").mockImplementation(() => {});
+  execFile.mockImplementation(async (_ffmpeg, args) => {
+    await fs.writeFile(args.at(-1)!, "partial encode");
+    throw new Error("encoding failed");
+  });
+
+  expect(await convertWav([source])).toEqual({
+    completed: 0,
+    failed: [source],
+  });
+  expect(await fs.readFile(output, "utf8")).toBe("previous complete file");
+  expect(await fs.readFile(source)).toEqual(wav);
+  expect((await fs.readdir(dir)).sort()).toEqual(["sound.m4a", "sound.wav"]);
+});
+
+it("rebuilds changed WAVs and outputs without relying on timestamps", async () => {
+  const dir = await tempDir();
+  const source = path.join(dir, "sound.wav");
+  const other = path.join(dir, "z-ambient.wav");
+  const output = path.join(dir, "sound.m4a");
+  const cache = path.join(dir, "audio-cache.json");
+  let version = "ffmpeg version 1";
+  execFile.mockImplementation(async (_ffmpeg, args) => {
+    if (args[0] === "-version") return { stdout: version, stderr: "" };
+    await fs.copyFile(source, args.at(-1)!);
+    return { stdout: "", stderr: "" };
+  });
+
+  const rebuild = () => convertChangedWavs([source, other], cache);
+  const first = wavHeader(22050);
+  const changed = wavHeader(44100);
+  const timestamp = new Date("2025-01-01T00:00:00.000Z");
+  await fs.writeFile(source, first);
+  await fs.writeFile(other, first);
+  await fs.utimes(source, timestamp, timestamp);
+  expect(await rebuild()).toEqual({ completed: 2, failed: [] });
+  expect(await rebuild()).toEqual({ completed: 0, failed: [] });
+
+  await fs.writeFile(source, changed);
+  await fs.utimes(source, timestamp, timestamp);
+  expect(await rebuild()).toEqual({ completed: 1, failed: [] });
+  expect(await fs.readFile(output)).toEqual(changed);
+  await fs.utimes(cache, timestamp, timestamp);
+  expect(await rebuild()).toEqual({ completed: 0, failed: [] });
+  expect((await fs.stat(cache)).mtimeMs).toBe(timestamp.getTime());
+
+  await fs.writeFile(output, first);
+  expect(await rebuild()).toEqual({ completed: 1, failed: [] });
+  expect(await fs.readFile(output)).toEqual(changed);
+
+  version = "ffmpeg version 2";
+  await fs.utimes(output, timestamp, timestamp);
+  expect(await rebuild()).toEqual({ completed: 2, failed: [] });
+  expect((await fs.stat(output)).mtimeMs).toBe(timestamp.getTime());
+  expect(await rebuild()).toEqual({ completed: 0, failed: [] });
 });

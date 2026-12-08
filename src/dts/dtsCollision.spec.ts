@@ -1,9 +1,20 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { readFile } from "node:fs/promises";
 import { AnimationMixer, Group, Mesh, Vector3 } from "three";
 import { clone } from "three/examples/jsm/utils/SkeletonUtils.js";
-import { buildDTS } from "./dtsBuilder";
+import { parseDTS } from "./dts";
+import { buildDTS, disposeDTSModel } from "./dtsBuilder";
 import { DTSObject, isDTSMesh } from "./dtsModel";
-import { getDTSCollisionDetails, getDTSCollisionMeshes } from "./dtsCollision";
+import {
+  getDTSCollisionDetails,
+  getDTSCollisionMeshes,
+  getShapeCollisionMeshes,
+} from "./dtsCollision";
+import {
+  bindBakedShapeCollision,
+  decodeBakedShapeCollision,
+  disposeBakedShapeCollision,
+} from "./dtsBakedCollision";
 import {
   createDTSCollisionTestShape,
   createDTSSequence,
@@ -278,4 +289,64 @@ describe("engine DTS hull rays", () => {
     expect(ray(toTorque(start), toTorque(end))?.t).toBeCloseTo(0.4);
     expect(original.position.toArray()).toEqual([0, 0, 0]);
   });
+});
+
+it("uses the shipped GLB collision and LOS hulls with the same convex ray behavior as the DTS", async () => {
+  const shapes = new URL(
+    "../../docs/base/@vl2/shapes.vl2/shapes/",
+    import.meta.url,
+  );
+  const [native, glb] = await Promise.all([
+    readFile(new URL("borg19.dts", shapes)),
+    readFile(new URL("@borg19.dts/borg19.glb", shapes)),
+  ]);
+  const json = JSON.parse(glb.toString("utf8", 20, 20 + glb.readUInt32LE(12)));
+  const baked = decodeBakedShapeCollision(json.extras.shapeCollision)!;
+  const model = buildDTS(parseDTS(Uint8Array.from(native).buffer));
+  const instance = new Group();
+  const wrapper = new Group().add(model.scene, instance);
+  bindBakedShapeCollision(instance, baked);
+  const toTorque = (v: Vector3): [number, number, number] => [v.z, v.x, v.y];
+  try {
+    for (const type of ["TSStatic", "ShapeBase"] as const) {
+      wrapper.position.set(0, 0, 0);
+      const nativeHulls = getShapeCollisionMeshes(model.scene, type);
+      const bakedHulls = getShapeCollisionMeshes(instance, type);
+      expect(nativeHulls.length).toBeGreaterThan(0);
+      expect(bakedHulls).toHaveLength(nativeHulls.length);
+      // Register at rest and then move the common parent before querying.
+      registerStaticShapeCollider("tree", nativeHulls);
+      wrapper.position.set(12, 6, 10);
+      const first = nativeHulls[0];
+      expect(first.updateForCollision()).toBe(true);
+      const positions = first.geometry.getAttribute("position");
+      const center = new Vector3();
+      const vertex = new Vector3();
+      for (let i = 0; i < positions.count; i++)
+        center.add(vertex.fromBufferAttribute(positions, i));
+      center.divideScalar(positions.count).applyMatrix4(first.matrixWorld);
+      const start = toTorque(center.clone().add(new Vector3(-100, 0, 0)));
+      const end = toTorque(center.clone().add(new Vector3(100, 0, 0)));
+      const inside = toTorque(center);
+      const query = () => [
+        castWorldRay(start, end, { includeStatics: true }),
+        pointObstructed(inside, 0.01, { includeStatics: true }),
+      ];
+      const expected = query();
+      expect(expected).toEqual([
+        expect.objectContaining({ t: expect.any(Number) }),
+        true,
+      ]);
+      wrapper.position.set(0, 0, 0);
+      registerStaticShapeCollider("tree", bakedHulls);
+      wrapper.position.set(12, 6, 10);
+      expect(query()).toEqual(expected);
+      expect(
+        getShapeCollisionMeshes(instance, type, "collision")[0].geometry,
+      ).toBe(baked.hulls[baked.collision[0]].geometry);
+    }
+  } finally {
+    disposeBakedShapeCollision(baked);
+    disposeDTSModel(model);
+  }
 });

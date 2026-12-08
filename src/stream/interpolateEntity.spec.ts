@@ -1,11 +1,46 @@
 import { expect, it } from "vitest";
 import { Group, PerspectiveCamera, Quaternion } from "three";
+import { resolveStreamPrecipitation } from "../weather/data";
+import { streamEntityToGameEntity } from "./entityBridge";
 import {
   applyStreamEntityPose,
   applyStreamEntityRotation,
 } from "./interpolateEntity";
 import { playerYawToQuaternion, threeForwardHeading } from "./streamHelpers";
 import type { StreamEntity } from "./types";
+
+it("shows camera-relative rain from a positionless ghost only while the ghost exists", () => {
+  const ghost: StreamEntity = {
+    id: "rain",
+    className: "Precipitation",
+    type: "Ghost",
+    ghostIndex: 856,
+    dataBlockId: 1039,
+    precipitation: resolveStreamPrecipitation(
+      { type: 0, materialList: "raindrops.dml" },
+      { percentage: 1, maxDrops: 2000, maxRadius: 80 },
+      () => undefined,
+      0,
+    ),
+  };
+  const entity = streamEntityToGameEntity(ghost);
+  expect(entity.renderType).toBe("Precipitation");
+
+  const root = new Group();
+  const camera = new PerspectiveCamera();
+  const pose = (snapshot: StreamEntity | undefined) =>
+    applyStreamEntityPose(root, entity, snapshot, undefined, 1, camera);
+
+  root.visible = false;
+  pose(ghost);
+  expect(root.visible).toBe(true);
+  pose({ ...ghost, destroyedHidden: true });
+  expect(root.visible).toBe(false);
+  pose(ghost);
+  expect(root.visible).toBe(true);
+  pose(undefined);
+  expect(root.visible).toBe(false);
+});
 
 it("interpolates mounted body yaw between packets along the shortest turn", () => {
   const before = { rotation: playerYawToQuaternion((170 * Math.PI) / 180) };

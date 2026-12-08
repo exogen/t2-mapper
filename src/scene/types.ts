@@ -111,7 +111,23 @@ export interface SceneSun {
   color: Color4;
   ambient: Color4;
   textures?: string[];
+  flare?: {
+    scale: number;
+    intensity: number;
+    frontSize: number;
+    backSize: number;
+    color: Color4;
+  };
 }
+
+/** Retail defaults, also sent in demo Sun updates for stock missions. */
+export const defaultSunFlare = {
+  scale: 0.7,
+  intensity: 1,
+  frontSize: 300,
+  backSize: 450,
+  color: { r: 1, g: 1, b: 1, a: 1 },
+} satisfies NonNullable<SceneSun["flare"]>;
 
 export interface SceneMissionArea {
   className: "MissionArea";

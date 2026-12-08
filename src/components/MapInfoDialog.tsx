@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { FaVolumeUp, FaVolumeMute } from "react-icons/fa";
-import { guiTextureToUrl, RESOURCE_ROOT_URL } from "../loaders";
+import { guiTextureToUrl, optionalResourceUrl } from "../loaders";
 import { hasMission } from "../manifest";
 import {
   isStreamingSource,
@@ -59,7 +59,7 @@ function MusicPlayer({ track }: { track: string }) {
   const [playing, setPlaying] = useState(false);
   const [available, setAvailable] = useState(true);
   const audioRef = useRef<HTMLAudioElement>(null);
-  const url = `${RESOURCE_ROOT_URL}music/${track.toLowerCase()}.mp3`;
+  const url = optionalResourceUrl("music/" + track + ".mp3");
 
   useEffect(() => {
     const audio = audioRef.current;
@@ -91,7 +91,7 @@ function MusicPlayer({ track }: { track: string }) {
         onError={() => setAvailable(false)}
       />
       <span className={styles.MusicTrackName}>{track}</span>
-      {available && (
+      {url && available && (
         <button
           className={styles.MusicButton}
           onClick={toggle}

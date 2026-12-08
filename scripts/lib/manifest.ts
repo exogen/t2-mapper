@@ -1,8 +1,8 @@
 /**
  * Builds `src/manifest.json` from an extracted game asset directory: the
- * resource index (every path across loose files and the unpacked VL2s,
- * with per-source casing), the mission list, and the shape mount-node
- * transforms the TorqueScript runtime needs before any GLB is loaded.
+ * resource index with per-source casing and alternate encodings, and the
+ * mission list. DTS mount transforms are written beside it in a separate
+ * generated file.
  */
 import fs from "node:fs/promises";
 import path from "node:path";
@@ -10,15 +10,21 @@ import orderBy from "lodash.orderby";
 import ignore from "ignore";
 import {
   ASSET_BASE_DIR,
+  parseResourceVariantPath,
+  resourceVariantPath,
+  sourceFilePath,
   winningSourcePath,
   type ResourceEntry,
+  type InteriorPaint,
 } from "@/src/resourcePaths";
+import { parseRenderProfile } from "@/src/assets/renderProfileSchema";
+import { parse } from "@/src/torqueScript/parser";
+import { registerMaterialColor } from "@/src/torqueScript/materialMappings";
 import { normalizePath } from "@/src/stringUtils";
+import { renderingFormatIgnoreList } from "./assetIgnore";
+import { buildMissionMountTable } from "./mounts";
 import { walkDirectory } from "./fileUtils";
 import { parseMissionScript } from "@/src/mission";
-import type { MountTransformTable } from "@/src/manifest";
-import { extractMountTransforms } from "./mounts";
-import { parseDTS } from "../../src/dts/dts";
 
 export interface MissionEntry {
   resourcePath: string;
@@ -27,14 +33,9 @@ export interface MissionEntry {
 }
 
 export interface Manifest {
+  materialColors?: Record<string, number[]>;
   resources: Record<string, ResourceEntry>;
   missions: Record<string, MissionEntry>;
-  /**
-   * Mount-node transforms per shape, keyed by the lowercased .dts basename
-   * (how datablock `shapeFile`s are looked up), taken from the winning
-   * source DTS.
-   */
-  mounts: MountTransformTable;
 }
 
 export interface ManifestBuildResult {
@@ -44,8 +45,7 @@ export interface ManifestBuildResult {
 /**
  * Most files we're not interested in would have already been ignored by the
  * `extract-assets` script - but some extra files still may have popped up
- * from the host system, and derived audio (.m4a) are resolved from
- * their source's entry rather than listed.
+ * from the host system.
  */
 const ignoreList = ignore().add(`
 .DS_Store
@@ -53,7 +53,8 @@ const ignoreList = ignore().add(`
 __MACOSX/
 desktop.ini
 *.glb
-*.m4a
+!**/@*.dts/**/*.glb
+!**/@*.dif/**/*.glb
 *.ogg
 *.md
 *.db
@@ -78,6 +79,43 @@ export function resolveResourcePath(
   return path.join(baseDir, winningSourcePath(entry));
 }
 
+/** Fold duplicates into their original sources only when every path can be recovered. */
+function compactResourceVariants(
+  fileSources: Map<string, ResourceEntry>,
+): void {
+  for (const [key, [firstVariantPath, ...variantSources]] of fileSources) {
+    const alternate = parseResourceVariantPath(key);
+    if (!alternate) continue;
+    const original = fileSources.get(alternate.sourcePath);
+    if (!original) continue;
+
+    const [firstSourcePath, ...sources] = original;
+    const matches = variantSources.map(([archive, variantPath]) =>
+      sources.findIndex(
+        ([source, sourcePath]) =>
+          source === archive &&
+          resourceVariantPath(
+            sourcePath ?? firstSourcePath,
+            alternate.variant,
+          ) === (variantPath ?? firstVariantPath),
+      ),
+    );
+    if (matches.some((index) => index < 0)) continue;
+
+    for (const index of matches) {
+      const [source, sourcePath, metadata] = sources[index];
+      const formats = Array.isArray(metadata) ? metadata : [];
+      if (formats.includes(alternate.variant)) continue;
+      original[index + 1] = [
+        source,
+        sourcePath ?? null,
+        [...formats, alternate.variant],
+      ];
+    }
+    fileSources.delete(key);
+  }
+}
+
 /**
  * Build the manifest for the given game asset directory. The assets used to
  * build the mapper are a filtered set of relevant files (map related assets)
@@ -90,6 +128,8 @@ export function resolveResourcePath(
  * path, followed by source tuples. Each source tuple is either:
  * - [sourcePath] if the file has the same casing as firstSeenPath
  * - [sourcePath, actualPath] if the file has different casing in that source
+ * - [sourcePath, actualPath or null, paint] for synchronous DIF paint roles
+ * - [sourcePath, actualPath or null, formats] for named alternate encodings
  *
  * If the file appears outside of a vl2, the source path will be the empty
  * string. Each vl2 containing the file will then be listed in order. To
@@ -112,16 +152,28 @@ export function resolveResourcePath(
  */
 export async function buildManifest({
   baseDir = ASSET_BASE_DIR,
+  excludePaths = [],
   onResource,
 }: {
   baseDir?: string;
+  /** Exact paths relative to the asset root, with their on-disk casing. */
+  excludePaths?: readonly string[];
   /** Called per resource in key order, for progress logging. */
   onResource?: (resourceKey: string, entry: ResourceEntry) => void;
 } = {}): Promise<ManifestBuildResult> {
   // Map from normalized (lowercased) path to [firstSeenActualPath, ...sourceTuples]
   const fileSources = new Map<string, ResourceEntry>();
+  const excluded = new Set(excludePaths.map(normalizePath));
 
   const addSource = (resourcePath: string, source: string) => {
+    const filename = sourceFilePath({ source, actualPath: resourcePath });
+    if (
+      excluded.has(filename) ||
+      ignoreList.ignores(resourcePath) ||
+      renderingFormatIgnoreList.ignores(filename)
+    ) {
+      return;
+    }
     const normalizedKey = resourcePath.toLowerCase();
     const existing = fileSources.get(normalizedKey);
     if (existing) {
@@ -136,21 +188,17 @@ export async function buildManifest({
     }
   };
 
-  const looseFiles: string[] = [];
   await walkDirectory(baseDir, {
     onFile: ({ entry }) => {
       const resourcePath = normalizePath(
         path.relative(baseDir, path.join(entry.parentPath, entry.name)),
       );
-      if (!ignoreList.ignores(resourcePath)) {
-        looseFiles.push(resourcePath);
-      }
+      addSource(resourcePath, "");
     },
     onDir: ({ entry }) => {
       return entry.name !== "@vl2";
     },
   });
-  for (const resourcePath of looseFiles) addSource(resourcePath, "");
 
   let archiveDirs: string[] = [];
   await walkDirectory(`${baseDir}/@vl2`, {
@@ -173,24 +221,47 @@ export async function buildManifest({
         const resourcePath = normalizePath(
           path.relative(archivePath, path.join(entry.parentPath, entry.name)),
         );
-        if (!ignoreList.ignores(resourcePath)) {
-          addSource(resourcePath, relativeArchivePath);
-        }
+        addSource(resourcePath, relativeArchivePath);
       },
     });
   }
 
+  compactResourceVariants(fileSources);
   const resources: Record<string, ResourceEntry> = {};
   const missions: Record<string, MissionEntry> = {};
-  const mounts: MountTransformTable = {};
 
   for (const resourceKey of [...fileSources.keys()].sort()) {
     const entry = fileSources.get(resourceKey)!;
     resources[resourceKey] = entry;
+    if (
+      resourceKey.startsWith("textures/") &&
+      resourceKey.endsWith(".render.json")
+    ) {
+      const [firstSeen, ...sources] = entry;
+      for (const [i, [archive, actual]] of sources.entries()) {
+        const file = sourceFilePath({
+          source: archive,
+          actualPath: actual ?? firstSeen,
+        });
+        let profile;
+        try {
+          profile = parseRenderProfile(
+            JSON.parse(await fs.readFile(path.join(baseDir, file), "utf8")),
+          );
+        } catch (cause) {
+          throw new Error("Could not read render profile " + file, { cause });
+        }
+        if (!profile) throw new Error(`Invalid render profile: ${file}`);
+        const paint: InteriorPaint = {};
+        if (profile.exteriorFixture === true) paint.exteriorFixture = true;
+        if (profile.rockFamily) paint.rockFamily = profile.rockFamily;
+        if (paint.exteriorFixture || paint.rockFamily)
+          entry[i + 1] = [archive, actual ?? null, paint];
+      }
+    }
     onResource?.(resourceKey, entry);
-    const resolvedPath = resolveResourcePath(baseDir, entry);
-
     if (resourceKey.endsWith(".mis")) {
+      const resolvedPath = resolveResourcePath(baseDir, entry);
       const missionScript = await fs.readFile(resolvedPath, "utf8");
       const mission = parseMissionScript(missionScript);
       missions[path.basename(entry[0], ".mis")] = {
@@ -198,27 +269,84 @@ export async function buildManifest({
         displayName: mission.displayName,
         missionTypes: mission.missionTypes,
       };
-    } else if (resourceKey.endsWith(".dts")) {
-      const buffer = await fs.readFile(resolvedPath);
-      const data = parseDTS(
-        buffer.buffer.slice(
-          buffer.byteOffset,
-          buffer.byteOffset + buffer.byteLength,
-        ),
-      );
-      const shapeMounts = extractMountTransforms(data);
-      if (shapeMounts) {
-        // Keyed by basename: a later (higher-sorting) key wins when two
-        // shape directories hold the same basename, matching the
-        // resource sort order above.
-        mounts[path.basename(resourceKey, ".dts")] = shapeMounts;
-      }
     }
   }
 
-  return { manifest: { resources, missions, mounts } };
+  // Replays do not execute client startup scripts. Preserve the winning
+  // property scripts' literal declarations, applying autoexec overrides last.
+  const colorTable = new Map<string, number[]>();
+  const propScripts = Object.keys(resources)
+    .filter((key) => /^scripts\/(?:autoexec\/)?[^/]*propmap\.cs$/i.test(key))
+    .sort(
+      (a, b) =>
+        Number(a.startsWith("scripts/autoexec/")) -
+        Number(b.startsWith("scripts/autoexec/")),
+    );
+  for (const key of propScripts) {
+    const code = await fs.readFile(
+      resolveResourcePath(baseDir, resources[key]),
+      "utf8",
+    );
+    for (const stmt of parse(code).body) {
+      if (stmt.type !== "ExpressionStatement") continue;
+      const call = stmt.expression;
+      if (
+        call.type !== "CallExpression" ||
+        call.callee.type !== "Identifier" ||
+        call.callee.name.toLowerCase() !== "addmaterialmapping"
+      )
+        continue;
+      const [material, ...properties] = call.arguments;
+      if (material?.type === "StringLiteral")
+        registerMaterialColor(
+          colorTable,
+          material.value,
+          properties.flatMap((p) =>
+            p.type === "StringLiteral" ? [p.value] : [],
+          ),
+        );
+    }
+  }
+  return {
+    manifest: {
+      resources,
+      missions,
+      materialColors: Object.fromEntries(colorTable),
+    },
+  };
 }
 
-export function serializeManifest(manifest: Manifest): string {
-  return JSON.stringify(manifest);
+async function writeJsonIfChanged(file: string, value: unknown) {
+  const json = JSON.stringify(value);
+  const existing = await fs
+    .readFile(file, "utf8")
+    .catch((error: NodeJS.ErrnoException) => {
+      if (error.code !== "ENOENT") throw error;
+    });
+  if (existing === json) return;
+  const dir = path.dirname(file);
+  await fs.mkdir(dir, { recursive: true });
+  const temp = await fs.mkdtemp(path.join(dir, ".asset-index-"));
+  try {
+    const staged = path.join(temp, "index.json");
+    await fs.writeFile(staged, json, "utf8");
+    await fs.rename(staged, file);
+  } finally {
+    await fs.rm(temp, { recursive: true, force: true });
+  }
+}
+
+export function shapeMountsOutputPath(manifestPath: string): string {
+  return path.join(path.dirname(manifestPath), "dtsShapeMounts.json");
+}
+
+/** Write the manifest and its companion table from the same set of resources. */
+export async function writeAssetIndexes(
+  manifest: Manifest,
+  output: string,
+  baseDir = ASSET_BASE_DIR,
+) {
+  const mounts = await buildMissionMountTable(manifest.resources, baseDir);
+  await writeJsonIfChanged(shapeMountsOutputPath(output), mounts);
+  await writeJsonIfChanged(output, manifest);
 }

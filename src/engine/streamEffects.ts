@@ -128,6 +128,7 @@ function createDebrisEffects(
           () => settingsStore.getState().animationEnabled,
           () => engine.invalidate(),
           engine.assetLoadingManager,
+          engine,
         );
         const simulation = new DebrisSimulation(
           (id) => playback.getDataBlockData(id),

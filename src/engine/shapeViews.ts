@@ -15,7 +15,8 @@ import { gameEntityStore, isStreamingSource } from "../state/gameEntityStore";
 import { engineStore } from "../state/engineStore";
 import { streamClock } from "../state/streamPlaybackStore";
 import { commandCircuitStore } from "../state/commandCircuitStore";
-import { selectDebugMode, settingsStore } from "../state/settingsStore";
+import { selectDebugMode } from "../graphicsSettings";
+import { settingsStore } from "../state/settingsStore";
 import { flagLabel } from "../state/flagTeam";
 import type {
   GameEntity,
@@ -297,7 +298,14 @@ export function createShapeView(
       engine,
       shapeName,
       (shape) => {
-        disposeMesh(loading);
+        if (loading.parent) disposeMesh(loading);
+        stopExtras?.();
+        stopExtras = undefined;
+        if (model) {
+          mounts.setScene(null);
+          spinner.remove(model.root);
+          model.dispose();
+        }
         const streaming = isStreaming();
         model = createShapeModel(engine, {
           model: shape,
@@ -323,8 +331,10 @@ export function createShapeView(
         engine.invalidate();
       },
       (error) => {
-        disposeMesh(loading);
+        if (loading.parent) disposeMesh(loading);
         log.error("Shape error: %s: %o", shapeName, error);
+        if (model) return;
+        stopExtras?.();
         stopExtras = showDebugPlaceholder(
           spinner,
           "red",
@@ -432,10 +442,21 @@ export function createPlayerView(
     }
     let model: PlayerModel | null = null;
     let stopExtras: Cleanup;
+    const clearModel = () => {
+      stopExtras?.();
+      stopExtras = undefined;
+      if (model) {
+        mounts.setScene(null);
+        container.content.remove(model.root);
+        model.dispose();
+        model = null;
+      }
+    };
     const cancel = withShape(
       engine,
       shapeName,
       (shape) => {
+        clearModel();
         model = createPlayerModel(engine, {
           model: shape,
           entity: readEntity,
@@ -497,13 +518,7 @@ export function createPlayerView(
     );
     stopModel = () => {
       cancel();
-      stopExtras?.();
-      if (model) {
-        mounts.setScene(null);
-        container.content.remove(model.root);
-        model.dispose();
-        model = null;
-      }
+      clearModel();
     };
   };
   buildModel();

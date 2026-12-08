@@ -4,7 +4,7 @@ import { useStreamSnapshot } from "../state/streamSnapshotStore";
 import { streamPlaybackStore } from "../state/streamPlaybackStore";
 import { useDataSource } from "../state/gameEntityStore";
 import { useIsWatchSpectator } from "./useIsWatchSpectator";
-import { textureToUrl } from "../loaders";
+import { textureImageToUrl } from "../loaders";
 import { clipCameraTransitionAt } from "../stream/clipJumpTransitions";
 import type { StreamEntity, WeaponsHudSlot } from "../stream/types";
 import styles from "./PlayerHUD.module.css";
@@ -206,7 +206,7 @@ function Reticle() {
     return (
       <div className={styles.Reticle}>
         <img
-          src={textureToUrl(textureName)}
+          src={textureImageToUrl(textureName)}
           alt=""
           className={styles.ReticleImage}
         />
@@ -240,17 +240,17 @@ const WEAPON_HUD_SLOTS: Record<number, { icon: string; label: string }> = {
   17: { icon: "gui/hud_mortor", label: "Mortar" },
 };
 
-// Precompute URLs so we don't call textureToUrl on every render.
+// Precompute URLs so we don't call textureImageToUrl on every render.
 const WEAPON_HUD_ICON_URLS = new Map(
   Object.entries(WEAPON_HUD_SLOTS).map(([idx, w]) => [
     Number(idx),
-    textureToUrl(w.icon),
+    textureImageToUrl(w.icon),
   ]),
 );
 
 /** Targeting laser HUD indices (standard + TR2 variants). */
 const TARGETING_LASER_INDICES = new Set([9, 14, 15]);
-const INFINITY_ICON_URL = textureToUrl("gui/hud_infinity");
+const INFINITY_ICON_URL = textureImageToUrl("gui/hud_infinity");
 
 function WeaponSlotIcon({
   index,
@@ -487,7 +487,7 @@ const UNKNOWN_COUNT = "\u2014";
 const BACKPACK_ICON_URLS = new Map(
   Object.entries(BACKPACK_ICONS).map(([idx, tex]) => [
     Number(idx),
-    textureToUrl(tex),
+    textureImageToUrl(tex),
   ]),
 );
 /** Simple icons per inventory display slot (no baked-in background). */
@@ -500,7 +500,7 @@ const INVENTORY_SLOT_ICONS: Record<number, { icon: string; label: string }> = {
 const INVENTORY_ICON_URLS = new Map(
   Object.entries(INVENTORY_SLOT_ICONS).map(([slot, info]) => [
     Number(slot),
-    textureToUrl(info.icon),
+    textureImageToUrl(info.icon),
   ]),
 );
 function PackInventoryHUD({ followed }: { followed: FollowedPlayer | null }) {

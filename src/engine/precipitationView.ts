@@ -1,6 +1,7 @@
 import {
   Audio,
   Box3,
+  BufferAttribute,
   BufferGeometry,
   DynamicDrawUsage,
   DoubleSide,
@@ -19,15 +20,26 @@ import {
   Vector4,
 } from "three";
 import { audioToUrl, textureToUrl } from "../loaders";
+import { createLogger } from "../logger";
 import { loadSharedDetailMapList } from "./detailMapList";
 import { loadBitmapTextureInstance } from "../assets/bitmapTextures";
 import { threeToTorque, torqueVecToThree } from "../scene/coordinates";
 import { engineStore, worldDeltaSec } from "../state/engineStore";
 import { gameEntityStore, selectSkyData } from "../state/gameEntityStore";
 import { settingsStore } from "../state/settingsStore";
+import { isModernFeatureEnabled } from "../graphicsSettings";
 import { streamClock, streamPlaybackStore } from "../state/streamPlaybackStore";
+import {
+  previewRainConfig,
+  type RainParameters,
+  type RainMotionPreview,
+} from "../state/rainPreview";
+import { modernRainDensity, precipitationPercentage } from "../weather/data";
 import type { PrecipitationEntity } from "../state/gameEntityTypes";
-import { waterSurfaceForBounds } from "../collision/waterLevel";
+import {
+  isPointSubmerged,
+  waterSurfaceForBounds,
+} from "../collision/waterLevel";
 import { getShapeBounds } from "../stream/shapeBounds";
 import type { Vec3 } from "../scene/types";
 import { commandCircuitStore } from "../state/commandCircuitStore";
@@ -36,7 +48,11 @@ import {
   roundZoneViewport,
   type DIFVisibilityRect,
 } from "../dif/difVisibility";
-import type { WeatherSound } from "../weather/types";
+import {
+  MAX_PRECIPITATION_DROPS,
+  type PrecipitationConfig,
+  type WeatherSound,
+} from "../weather/types";
 import { getAudioGraph } from "./audioGraph";
 import {
   createPositionalAudio,
@@ -50,49 +66,74 @@ import { FramePriority } from "./framePriority";
 import type { EntityView } from "./entityViews";
 import type { GameEngine } from "./gameEngine";
 import { exteriorViewRect } from "./exteriorVisibility";
+import type { createModernRain } from "../modern/modernRain";
+import type { registerRainWeather } from "../modern/rainWeather";
+import { hasAnimatedFoliage } from "./foliageWeather";
 
-const CAPACITY = 2000;
+const log = createLogger("precipitationView");
 const PRECIPITATION_RENDER_ORDER = 51;
 const PLAYER_BOX_SIZE = { x: 1, y: 1, z: 2.3 };
 
-function geometry(points: boolean): BufferGeometry {
-  const result = new BufferGeometry();
-  const vertices = points ? CAPACITY : CAPACITY * 4;
+/** Resolve asynchronously; the frame that uses the result still decides
+ * whether the feature is enabled for its current precipitation entity. */
+function loadPrecipitationFeature<T>(
+  name: string,
+  load: () => Promise<T>,
+  invalidate: () => void,
+) {
+  const state: { value?: T; failed: boolean } = { failed: false };
+  let pending = false;
+  return (enabled: boolean) => {
+    if (!enabled) state.failed = false;
+    else if (!state.value && !pending && !state.failed) {
+      pending = true;
+      void load().then(
+        (value) => {
+          state.value = value;
+          pending = false;
+          invalidate();
+        },
+        (error: unknown) => {
+          state.failed = true;
+          pending = false;
+          log.warn("Could not load %s: %o", name, error);
+          invalidate();
+        },
+      );
+    }
+    return state;
+  };
+}
+
+function allocateDropBuffers(result: BufferGeometry, points: boolean) {
+  const vertices = points
+    ? MAX_PRECIPITATION_DROPS
+    : MAX_PRECIPITATION_DROPS * 4;
   result.setAttribute(
     "position",
-    new Float32BufferAttribute(new Float32Array(vertices * 3), 3).setUsage(
-      DynamicDrawUsage,
-    ),
+    new Float32BufferAttribute(vertices * 3, 3).setUsage(DynamicDrawUsage),
   );
   result.setAttribute(
     "weatherColor",
-    new Float32BufferAttribute(new Float32Array(vertices * 4), 4).setUsage(
-      DynamicDrawUsage,
-    ),
+    new Float32BufferAttribute(vertices * 4, 4).setUsage(DynamicDrawUsage),
   );
   result.setAttribute(
     "weatherSize",
-    new Float32BufferAttribute(new Float32Array(vertices), 1).setUsage(
-      DynamicDrawUsage,
-    ),
+    new Float32BufferAttribute(vertices, 1).setUsage(DynamicDrawUsage),
   );
   if (!points) {
     result.setAttribute(
       "uv",
-      new Float32BufferAttribute(new Float32Array(vertices * 2), 2).setUsage(
-        DynamicDrawUsage,
-      ),
+      new Float32BufferAttribute(vertices * 2, 2).setUsage(DynamicDrawUsage),
     );
-    const indices = new Uint16Array(CAPACITY * 6);
-    for (let i = 0; i < CAPACITY; i++) {
+    const indices = new Uint16Array(MAX_PRECIPITATION_DROPS * 6);
+    for (let i = 0; i < MAX_PRECIPITATION_DROPS; i++) {
       const p = i * 4;
       indices.set([p, p + 1, p + 2, p, p + 2, p + 3], i * 6);
     }
-    // setIndex chooses Uint16 without the WebGL reserved restart index.
-    result.setIndex(Array.from(indices));
+    result.setIndex(new BufferAttribute(indices, 1));
   }
   result.setDrawRange(0, 0);
-  return result;
 }
 
 function material(points: boolean): ShaderMaterial {
@@ -197,16 +238,18 @@ export function createPrecipitationView(
   engine: GameEngine,
 ): EntityView {
   let entity = initial;
+  let previewConfig: PrecipitationConfig | undefined;
+  let lastParameters: RainParameters | undefined;
+  let lastMotion: RainMotionPreview | undefined;
+  let previewSource: PrecipitationConfig | undefined;
   const root = new Group();
   root.name = entity.id;
   // No positioned root: the .mis transform does not locate precipitation.
   const simulation = new PrecipitationSimulation();
-  const quadGeometry = geometry(false),
-    pointGeometry = geometry(true);
   const quadMaterial = material(false),
     pointMaterial = material(true);
-  const mesh = new Mesh(quadGeometry, quadMaterial);
-  const points = new Points(pointGeometry, pointMaterial);
+  const mesh = new Mesh(new BufferGeometry(), quadMaterial);
+  const points = new Points(new BufferGeometry(), pointMaterial);
   // 00681780 queues EndSort after ordinary translucent objects. Keep the
   // depth-writing precipitation pass after Lightning's order 50 as well.
   mesh.renderOrder = points.renderOrder = PRECIPITATION_RENDER_ORDER;
@@ -246,6 +289,32 @@ export function createPrecipitationView(
   const controlPosition = new Vector3();
   const controlRotation = new Quaternion();
   const controlScale = new Vector3();
+  const rainWind = new Vector3();
+
+  const invalidateFeature = () => {
+    if (!disposed) engine.invalidate();
+  };
+  const loadRain = loadPrecipitationFeature(
+    "modern rain",
+    () =>
+      import("../modern/modernRain").then((module) => module.createModernRain),
+    invalidateFeature,
+  );
+  const loadWeather = loadPrecipitationFeature(
+    "rain shelter",
+    () =>
+      import("../modern/rainWeather").then(
+        (module) => module.registerRainWeather,
+      ),
+    invalidateFeature,
+  );
+  let modern: ReturnType<typeof createModernRain> | undefined;
+  let rainWeather: ReturnType<typeof registerRainWeather> | undefined;
+  const stopModern = () => {
+    modern?.root.removeFromParent();
+    modern?.dispose();
+    modern = undefined;
+  };
 
   const requestTexture = (name: string) => {
     requestedMaterial = name;
@@ -277,10 +346,46 @@ export function createPrecipitationView(
   const stopFrame = engine.scheduler.add(
     FramePriority.PostCamera,
     ({ camera, delta, elapsed }) => {
-      const config = entity.precipitation;
+      const authored = entity.precipitation;
+      const preview = engine.rainPreview.getState();
+      // Classic drops retain their spawn direction, speed and palette index.
+      // Re-seed on manual edits so even a paused scene previews them immediately.
+      if (
+        authored.type === 0 &&
+        !modern &&
+        lastMotion &&
+        (lastMotion !== preview.motion || lastParameters !== preview.parameters)
+      )
+        simulation.reset();
+      lastMotion = preview.motion;
+      if (authored !== previewSource || preview.parameters !== lastParameters) {
+        previewConfig =
+          authored.type === 0 && Object.keys(preview.parameters).length
+            ? previewRainConfig(authored, preview.parameters)
+            : undefined;
+        previewSource = authored;
+        lastParameters = preview.parameters;
+      }
+      const config = previewConfig ?? authored;
       const state = engineStore.getState();
       const recording = state.playback.recording;
       const runtime = state.runtime.runtime;
+      const now = recording
+        ? streamClock.worldTime
+        : runtime
+          ? (Date.now() - runtime.state.startTime) / 1000
+          : elapsed;
+      if (preview.fieldId === entity.id) {
+        const mapPercentage = precipitationPercentage(authored, now);
+        if (
+          authored !== preview.mapConfig ||
+          mapPercentage !== preview.mapPercentage
+        )
+          engine.rainPreview.setState({
+            mapPercentage,
+            mapConfig: authored,
+          });
+      }
       const nextSource = [
         recording,
         recording?.streamingPlayback.worldGeneration,
@@ -288,10 +393,10 @@ export function createPrecipitationView(
         state.playback.seekNonce,
         runtime,
       ];
-      if (
+      const sourceChanged =
         nextSource.some((value, i) => value !== source[i]) ||
-        previousType !== config.type
-      ) {
+        previousType !== config.type;
+      if (sourceChanged) {
         simulation.reset();
         source = nextSource;
         previousType = config.type;
@@ -299,10 +404,65 @@ export function createPrecipitationView(
         stopSound = undefined;
         soundKey = "";
       }
-      if (config.materialList !== requestedMaterial)
-        requestTexture(config.materialList);
-      const audio = settingsStore.getState().audioEnabled;
+      const settings = settingsStore.getState();
       const seeking = state.playback.status === "seeking";
+      const wantsModern =
+        config.type === 0 &&
+        isModernFeatureEnabled(settings, "modernRain") &&
+        (config.enabled || !!modern);
+      const foliage = settings.animationEnabled && hasAnimatedFoliage(engine);
+      const density =
+        wantsModern || foliage ? modernRainDensity(config, now) : 0;
+      const fallRate = (config.minVelocity + config.maxVelocity) / 5.25;
+      const impactIntensity = Math.min(2, density * Math.max(0, fallRate));
+      const rain = loadRain(wantsModern);
+      const foliageImpacts = foliage && impactIntensity > 0;
+      const weather = loadWeather(
+        (wantsModern && !rain.failed) || foliageImpacts,
+      );
+      const useModern = wantsModern && !rain.failed && !weather.failed;
+      // Both rain renderers drive foliage. Share the overhead shelter capture
+      // with modern rain, including while the camera itself is under cover.
+      if (useModern || foliageImpacts) {
+        rainWeather ??= weather.value?.(engine);
+        rainWeather?.update(
+          seeking ? 0 : density,
+          seeking ? 0 : impactIntensity,
+          now,
+          sourceChanged,
+        );
+      } else if (rainWeather) {
+        rainWeather.dispose();
+        rainWeather = undefined;
+      }
+      if (useModern && !modern && rain.value && rainWeather) {
+        // Modern rain generates its particles on the GPU. Release any buffers
+        // and atlas left from classic mode, including an outstanding atlas load.
+        for (const object of [mesh, points]) {
+          if (object.geometry.hasAttribute("position")) {
+            object.geometry.dispose();
+            object.geometry = new BufferGeometry();
+          }
+        }
+        simulation.reset();
+        textureToken++;
+        requestedMaterial = "";
+        texture?.dispose();
+        texture = undefined;
+        quadMaterial.uniforms.weatherTexture.value = null;
+        modern = rain.value(engine, rainWeather.exposure);
+        root.add(modern.root);
+      } else if (!useModern && modern) {
+        stopModern();
+        simulation.reset();
+      }
+      if (
+        !useModern &&
+        config.enabled &&
+        config.materialList !== requestedMaterial
+      )
+        requestTexture(config.materialList);
+      const audio = settings.audioEnabled;
       const nextSoundKey =
         audio && config.sound && !seeking ? JSON.stringify(config.sound) : "";
       if (soundKey !== nextSoundKey) {
@@ -313,34 +473,67 @@ export function createPrecipitationView(
             : undefined;
         soundKey = nextSoundKey;
       }
-      if (seeking || commandCircuitStore.getState().active) {
+      const hidden = seeking || commandCircuitStore.getState().active;
+      if (!modern && (hidden || useModern)) {
         mesh.visible = points.visible = false;
         return;
       }
       camera.updateWorldMatrix(true, false);
       camera.getWorldPosition(cameraPosition);
       const exterior = exteriorViewRect(camera);
-      if (!exterior) {
+      if (!exterior && !modern) {
         mesh.visible = points.visible = false;
         return;
       }
-      visibleExterior = exterior;
+      if (exterior) visibleExterior = exterior;
       const position = threeToTorque(cameraPosition);
-      const now = recording
-        ? streamClock.worldTime
-        : runtime
-          ? (Date.now() - runtime.state.startTime) / 1000
-          : elapsed;
       const dt = worldDeltaSec(delta);
       const scale = delta > 0 ? dt / delta : 0;
       const sky = selectSkyData(gameEntityStore.getState());
       let wind: [number, number, number] | undefined;
-      if (sky?.windEffectPrecipitation) {
-        const vector = sky.weather?.renderWind ?? sky.windVelocity;
+      const motion = authored.type === 0 ? preview.motion : undefined;
+      if (motion?.windEnabled ?? sky?.windEffectPrecipitation) {
+        const vector = sky?.weather?.renderWind ?? sky?.windVelocity;
+        const x = motion?.windX ?? vector?.x ?? 0;
+        const y = motion?.windY ?? vector?.y ?? 0;
         // Sky::onAdd (005aab40) normalizes a Point2F: authored wind Z
         // never reduces the horizontal precipitation slant.
-        const length = Math.hypot(vector.x, vector.y);
-        if (length) wind = [vector.x / length, vector.y / length, 0];
+        const length = Math.hypot(x, y);
+        if (length) wind = [x / length, y / length, 0];
+      }
+      if (modern) {
+        mesh.visible = points.visible = false;
+        if (hidden || !exterior || isPointSubmerged(...position)) {
+          modern.root.visible = false;
+          return;
+        }
+        // Native drops travel a negative distance along their wind offset.
+        rainWind
+          .set(wind?.[1] ?? 0, 0, wind?.[0] ?? 0)
+          .multiplyScalar(-config.offsetSpeed);
+        modern.setFrame({
+          position: cameraPosition,
+          time: now,
+          intensity: density,
+          impactIntensity,
+          maxRadius: config.maxRadius,
+          minVelocity: config.minVelocity,
+          maxVelocity: config.maxVelocity,
+          sizeX: config.sizeX,
+          sizeY: config.sizeY,
+          wind: rainWind,
+          colors: config.colors,
+          gustStrength: motion?.gustStrength ?? 1,
+          clip: exterior,
+        });
+        if (
+          dt > 0 &&
+          (density > 0 ||
+            (config.storm &&
+              now < config.storm.startTime + config.storm.duration))
+        )
+          engine.invalidate();
+        return;
       }
       const playback = streamPlaybackStore.getState();
       const snapshot = engine.streamSnapshot.current;
@@ -402,7 +595,9 @@ export function createPrecipitationView(
         liquidHeight,
       });
       const pointMode = config.type === 2;
-      const target = pointMode ? pointGeometry : quadGeometry;
+      const target = pointMode ? points.geometry : mesh.geometry;
+      if (!target.hasAttribute("position"))
+        allocateDropBuffers(target, pointMode);
       const positions = target.getAttribute(
         "position",
       ) as Float32BufferAttribute;
@@ -452,7 +647,14 @@ export function createPrecipitationView(
             }
             const index = written * 4 + corner;
             positions.setXYZ(index, vertex.x, vertex.y, vertex.z);
-            colors.setXYZW(index, color[0], color[1], color[2], p.alpha);
+            colors.setXYZW(
+              index,
+              color[0],
+              color[1],
+              color[2],
+              p.alpha *
+                (previewConfig && preview.parameters.colors ? color[3] : 1),
+            );
             uv!.setXY(
               index,
               u + (corner > 1 ? 0.25 : 0),
@@ -483,10 +685,12 @@ export function createPrecipitationView(
       disposed = true;
       textureToken++;
       stopFrame();
+      stopModern();
+      rainWeather?.dispose();
       stopSound?.();
       texture?.dispose();
-      quadGeometry.dispose();
-      pointGeometry.dispose();
+      mesh.geometry.dispose();
+      points.geometry.dispose();
       quadMaterial.dispose();
       pointMaterial.dispose();
     },

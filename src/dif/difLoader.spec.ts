@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { readFileSync } from "node:fs";
 import {
   LoadingManager,
   SRGBColorSpace,
@@ -40,6 +41,31 @@ function lightmapModel(count: number) {
 }
 
 describe("native DIF meshes", () => {
+  it("keeps rock edge normals independent of whole-face normals on a shared stock rock", () => {
+    const bytes = readFileSync(
+      "docs/base/@vl2/interiors.vl2/interiors/brock8.dif",
+    );
+    const model = createDIFModel(Uint8Array.from(bytes).buffer);
+    model.enableRockNormals();
+    const g = model.surfaceMeshes[0].geometry;
+    const face = g.getAttribute("difRockNormal");
+    const original = face.array.slice();
+    model.setRockEdgeAngle(1);
+    expect(g.userData.rockEdgeSlots).toBe(0);
+    model.setRockEdgeAngle(179);
+    expect(g.userData.rockEdgeSlots).toBeGreaterThan(0);
+    const rounded = g.getAttribute("difRockEdgeNormal");
+    const at179 = rounded.array.slice();
+    expect(at179).not.toEqual(original);
+    expect(face.array).toEqual(original);
+    model.setSmoothingAngle(1);
+    expect(face.array).toEqual(g.getAttribute("normal").array);
+    expect(rounded.array).toEqual(at179);
+    model.setRockEdgeAngle(1);
+    expect(g.userData.rockEdgeSlots).toBe(0);
+    expect(rounded.array).toEqual(g.getAttribute("normal").array);
+  });
+
   it("builds outward CCW strips and flat normals in scene coordinates", () => {
     const model = createDIFModel(createDIFTestBuffer().buffer);
     expect(model.surfaceMeshes).toHaveLength(2);

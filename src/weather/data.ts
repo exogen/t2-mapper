@@ -11,6 +11,8 @@ import type {
   WeatherSound,
 } from "./types";
 
+import { MAX_PRECIPITATION_DROPS } from "./types";
+
 type Data = Record<string, unknown>;
 type GetData = (id: number) => Data | undefined;
 const STORM_SECOND = 1.024;
@@ -164,11 +166,47 @@ function beginPrecipitationStorm(
 
 function precipitationMaxDrops(value: unknown, fallback: number): number {
   const count = Math.trunc(num(value, fallback));
-  return count < 0 || count > 2000 ? 2000 : count;
+  return count < 0 || count > MAX_PRECIPITATION_DROPS
+    ? MAX_PRECIPITATION_DROPS
+    : count;
 }
 
 function initialPrecipitationPercentage(value: number): number {
   return value >= 0 && value <= 1 ? value : 1;
+}
+
+export const MAX_MODERN_RAIN_RADIUS = 160;
+
+export function precipitationDropsAtPercentage(
+  config: PrecipitationConfig,
+  percentage: number,
+) {
+  if (!config.enabled) return 0;
+  const count = config.maxDrops * config.percentage;
+  const drawCount = config.drawCount ?? count;
+  const spawnCount = config.storm
+    ? config.maxDrops * percentage
+    : (config.spawnCount ?? count);
+  return Math.max(
+    0,
+    Math.trunc(Math.min(MAX_PRECIPITATION_DROPS, drawCount, spawnCount)),
+  );
+}
+
+/** Relative to the stock 2,000-drop, 80-metre rain field. The native field's
+ * half-height is radius / divHeightVal for an observer camera. */
+export function modernRainDensity(config: PrecipitationConfig, time: number) {
+  if (!config.enabled || config.type !== 0 || config.maxRadius <= 0) return 0;
+  const active = precipitationDropsAtPercentage(
+    config,
+    precipitationPercentage(config, time),
+  );
+  const radius = Math.max(12, config.maxRadius);
+  const vertical = Math.max(0.5, Math.min(4, config.divHeightVal || 1));
+  return Math.min(
+    2,
+    (active / MAX_PRECIPITATION_DROPS) * (80 / radius) ** 3 * (vertical / 1.5),
+  );
 }
 
 /** Apply masks in retail order, then initialize the counters on ghost add. */
@@ -184,7 +222,7 @@ export function resolvePrecipitationState(
     : (previous?.percentage ?? 1);
   const maxDrops = precipitationMaxDrops(
     fields.maxDrops,
-    previous?.maxDrops ?? 2000,
+    previous?.maxDrops ?? MAX_PRECIPITATION_DROPS,
   );
   const state: PrecipitationState = {
     percentage: num(fields.percentage, current),
@@ -283,8 +321,20 @@ function precipitationBase(
     minVelocity,
     maxVelocity,
     averageSpeed: ((minVelocity + maxVelocity) / 2) * 0.65,
-    maxDrops: 2000,
+    maxDrops: MAX_PRECIPITATION_DROPS,
     maxRadius: type === 1 ? 125 : 80,
+  };
+}
+
+/** A silent stock Rain field for visual previews on maps without rain. */
+export function createPreviewRainConfig(): PrecipitationConfig {
+  return {
+    ...precipitationBase(
+      { materialList: "raindrops.dml", sizeX: 0.2, sizeY: 0.45 },
+      false,
+      undefined,
+    ),
+    percentage: 0,
   };
 }
 

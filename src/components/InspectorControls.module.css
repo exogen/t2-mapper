@@ -64,6 +64,18 @@
   padding: 0;
 }
 
+.TerrainFalloff {
+  margin: 0 0 12px;
+}
+
+.TerrainFalloff > summary {
+  cursor: pointer;
+}
+
+.TerrainFalloff > .Description {
+  margin: 6px 0 16px;
+}
+
 .CheckboxField > .Description {
   grid-column: 2 / -1;
   grid-row: 2;
@@ -170,24 +182,28 @@ fieldset.GraphicsEffects {
   margin-bottom: 12px;
 }
 
-.GraphicsEffects > :is(.Field, .CheckboxField) {
+.CompactFieldsets fieldset + .CheckboxField {
+  margin-top: 10px;
+}
+
+.CompactFieldsets fieldset :is(.Field, .CheckboxField) {
   margin-bottom: 4px;
 }
 
-.GraphicsEffects > .Field:has([data-range-slider]) {
+.CompactFieldsets fieldset .Field:has(> .Control > [data-range-slider]) {
   margin-top: 0;
 }
 
-.GraphicsEffects > .CheckboxField:last-child {
+.CompactFieldsets fieldset .CheckboxField:last-child {
   margin-bottom: 0;
 }
 
-.GraphicsEffects [data-range-slider] {
+.CompactFieldsets fieldset [data-range-slider] {
   max-width: 64px;
   flex-basis: 64px;
 }
 
-.GraphicsEffects output {
+.CompactFieldsets fieldset output {
   min-inline-size: 4.5ch;
   font-size: 11px;
   text-align: end;
@@ -264,9 +280,13 @@ fieldset.GraphicsEffects {
 
 .RadioGroup {
   min-inline-size: 0;
-  margin: 8px 0 0;
+  margin: 0;
   padding: 0;
   border: 0;
+}
+
+.RadioGroup:not(:first-child) {
+  margin-top: 8px;
 }
 
 .RadioGroup:not(:last-child) {
@@ -369,6 +389,24 @@ fieldset.GraphicsEffects {
 .MapInfoButton,
 .ShowScoresButton {
   composes: Button from "./Button.module.css";
+}
+
+.RainPreview {
+  composes: Fieldset from "./SidebarFieldset.module.css";
+}
+.RainPreview summary {
+  cursor: pointer;
+  margin-bottom: 10px;
+}
+.RainPreview .Field > [data-select] {
+  justify-self: end;
+}
+.RainReset {
+  composes: SmallButton from "./Button.module.css";
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  margin-top: 10px;
 }
 
 .ForceRenderButton {

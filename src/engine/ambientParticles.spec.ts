@@ -58,8 +58,12 @@ vi.mock("../state/gameEntityStore", () => ({
   gameEntityStore: { getState: () => test.mission },
 }));
 vi.mock("../state/settingsStore", () => ({
-  settingsStore: { getState: () => ({ debugMode: test.debugMode }) },
-  selectDebugMode: (state: { debugMode: boolean }) => state.debugMode,
+  settingsStore: {
+    getState: () => ({
+      debugMode: test.debugMode,
+      access: { canShowDebugVisuals: true },
+    }),
+  },
 }));
 vi.mock("../loaders", () => ({}));
 vi.mock("./debugVisuals", () => ({

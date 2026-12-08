@@ -2,8 +2,8 @@
  * Archive shot summaries for commentary. Player descriptions use the
  * midpoint and inbound estimates inspect part of the shot. Explicit flag
  * outcomes live under `future`, but removing that field does NOT make an
- * archive summary safe to read at the shot's start. Live consumers use
- * liveObservation.ts with timestamped state and camera frames instead.
+ * archive summary safe to read at the shot's start. The observation replay
+ * tool uses timestamped state and camera frames.
  */
 import type {
   DirectorDataset,

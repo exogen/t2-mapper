@@ -1,6 +1,29 @@
-import { ShaderMaterial, Texture, DoubleSide, Color } from "three";
+import { trackWeatherMaterial } from "./engine/weatherShaders";
+import { volumeFogUniforms } from "./modern/volumetricFogShader";
+import {
+  ShaderMaterial,
+  Texture,
+  Vector4,
+  DoubleSide,
+  Color,
+  UniformsLib,
+  UniformsUtils,
+} from "three";
+import {
+  cloudShadowUniforms,
+  sunHazeUniforms,
+  waterLightUniforms,
+} from "./modern/outdoorAtmosphere";
+import { toneMapDisplayColor } from "./shaderUtils";
+import {
+  isWaterType,
+  LIQUID_TYPES,
+  WATER_WAVE_FREQUENCY,
+  WATER_WAVE_SCALE,
+} from "./collision/waterLevel";
 import { globalFogUniforms } from "./globalFogUniforms";
 import { fogFragmentShader } from "./fogShader";
+import { rainSurfaceUniforms } from "./modern/rainSurfaceWeather";
 
 /**
  * Tribes 2 WaterBlock shader material
@@ -20,7 +43,20 @@ import { fogFragmentShader } from "./fogShader";
  * - Cross-fade swing: (A1+A2)*0.15 + 0.5 where A1/A2 are time-modulated
  */
 
-const vertexShader = /* glsl */ `
+/** Keep the native paint and wave path common to both water programs. */
+export function createWaterShaders(
+  parts: {
+    vertexParameters?: string;
+    riverParameters?: string;
+    vertexSlope?: string;
+    vertexBank?: string;
+    vertexShadow?: string;
+    reflectionFog?: string;
+    fragmentOptics?: string;
+    frontSurface?: string;
+  } = {},
+) {
+  const vertexShader = /* glsl */ `
   #include <fog_pars_vertex>
 
   #ifdef USE_FOG
@@ -30,19 +66,11 @@ const vertexShader = /* glsl */ `
 
   uniform float uTime;
   uniform float uWaveMagnitude;
-
+${parts.vertexParameters ?? ""}
   varying vec3 vWorldPosition;
   varying vec3 vViewVector;
   varying float vDistance;
-
-  // Wave function matching Tribes 2 engine
-  // Z = surfaceZ + (sin(X*0.05 + time) + sin(Y*0.05 + time)) * waveFactor
-  // waveFactor = waveAmplitude * 0.25
-  // Note: Using xz for Three.js Y-up (Torque uses XY with Z-up)
-  float getWaveHeight(vec3 worldPos) {
-    float waveFactor = uWaveMagnitude * 0.25;
-    return (sin(worldPos.x * 0.05 + uTime) + sin(worldPos.z * 0.05 + uTime)) * waveFactor;
-  }
+  ${parts.riverParameters ?? ""}
 
   void main() {
     // Apply instance transform when using InstancedMesh.
@@ -56,21 +84,21 @@ const vertexShader = /* glsl */ `
     vec4 worldPos = localModel * vec4(position, 1.0);
     vWorldPosition = worldPos.xyz;
 
-    // Apply wave displacement to Y (vertical axis in Three.js)
-    vec3 displaced = position;
-    displaced.y += getWaveHeight(worldPos.xyz);
-
+    vec2 phase = worldPos.xz * ${WATER_WAVE_FREQUENCY} + uTime;
+    float amplitude = uWaveMagnitude * ${WATER_WAVE_SCALE};
+    worldPos.y += (sin(phase.x) + sin(phase.y)) * amplitude;
+${parts.vertexSlope ?? ""}
     // Calculate final world position after displacement for fog
     #ifdef USE_FOG
-      vec4 displacedWorldPos = localModel * vec4(displaced, 1.0);
-      vFogWorldPosition = displacedWorldPos.xyz;
+      vFogWorldPosition = worldPos.xyz;
     #endif
 
     // Calculate view vector for environment mapping
-    vViewVector = cameraPosition - worldPos.xyz;
+    vViewVector = cameraPosition - vWorldPosition;
     vDistance = length(vViewVector);
-
-    vec4 mvPosition = viewMatrix * localModel * vec4(displaced, 1.0);
+${parts.vertexBank ?? ""}
+    vec4 mvPosition = viewMatrix * worldPos;
+${parts.vertexShadow ?? ""}
     gl_Position = projectionMatrix * mvPosition;
 
     // Set fog depth (distance from camera) - normally done by fog_vertex include
@@ -81,7 +109,7 @@ const vertexShader = /* glsl */ `
   }
 `;
 
-const fragmentShader = /* glsl */ `
+  const fragmentShader = /* glsl */ `
   #define HAS_FOG_DISTANCE_SCALE
   #include <fog_pars_fragment>
 
@@ -104,6 +132,9 @@ const fragmentShader = /* glsl */ `
     uniform float fogRowBase;
     uniform float fogRowStep;
     uniform bool fogEnabled;
+    #include <t2_sun_haze>
+${parts.reflectionFog ?? ""}
+  #include <t2_fog_light>
     varying vec3 vFogWorldPosition;
   #endif
 
@@ -134,6 +165,32 @@ const fragmentShader = /* glsl */ `
     );
   }
 
+  vec4 missionReflection(vec2 direction, vec2 offset) {
+    return texture2D(uEnvMapTexture, direction * 0.5 + 0.5 + offset);
+  }
+
+  #if defined(MODERN_WATER) || defined(WATER_ALGAE_NORMAL)
+    // Rotate each tangent-space normal back from its tile's UV frame.
+    vec2 tileSlope(vec3 texel, float angle) {
+      return rotateUV((texel.rg * 255.0 - 128.0) / max(1.0, texel.b * 255.0 - 128.0), -angle);
+    }
+  #endif
+
+  #if defined(WATER_ALGAE_NORMAL) || defined(WATER_SURFACE_NORMAL)
+    uniform sampler2D uSurfaceNormal;
+    vec3 scrollingWaterNormal(vec2 uvA, vec2 uvB, float swing) {
+      vec4 a = texture2D(uSurfaceNormal, uvA);
+      vec4 b = texture2D(uSurfaceNormal, uvB);
+      vec2 slope = mix(tileSlope(a.rgb, radians(30.0)), tileSlope(b.rgb, radians(60.0)), swing);
+      return vec3(slope, mix(a.a, b.a, swing));
+    }
+  #endif
+
+  #ifdef RAIN_RECEIVING_WATER
+    #include <t2_rain_ripples>
+  #endif
+
+${parts.fragmentOptics ?? ""}
   void main() {
     // Calculate base texture UVs using world position (1/48 tiling)
     vec2 baseUV = vWorldPosition.xz * TEXTURE_SCALE;
@@ -168,36 +225,50 @@ const fragmentShader = /* glsl */ `
     float combinedAlpha = 1.0 - (1.0 - alpha1a) * (1.0 - alpha1b);
     vec3 baseColor = (texColor1a.rgb * alpha1a * (1.0 - alpha1b) + texColor1b.rgb * alpha1b) / max(combinedAlpha, 0.001);
 
-    // === Phase 3: Environment map / specular ===
-    vec3 reflectVec = -vViewVector;
-    reflectVec.y = abs(reflectVec.y);
-    if (reflectVec.y < 0.001) reflectVec.y = 0.001;
-
-    vec2 envUV;
-    if (vDistance < 0.001) {
-      envUV = vec2(0.0);
-    } else {
-      float value = (vDistance - reflectVec.y) / (vDistance * vDistance);
-      envUV.x = reflectVec.x * value;
-      envUV.y = reflectVec.z * value;
+    vec2 envOffset = vec2(A1, A2) * Q3;
+    vec3 finalColor;
+${parts.frontSurface ?? ""}
+    {
+      // The underside uses the same environment lookup as classic water.
+      vec2 direction = vec2(0.0);
+      if (vDistance >= 0.001) {
+        float height = max(abs(vViewVector.y), 0.001);
+        direction = -vViewVector.xz * ((vDistance - height) / (vDistance * vDistance));
+        #if defined(WATER_ALGAE_NORMAL) && !defined(MODERN_WATER)
+          if (gl_FrontFacing) {
+            vec2 slope = scrollingWaterNormal(uv1a, uv1b, swing).xy;
+            vec3 n = normalize(vec3(slope.x, 1.0, slope.y));
+            vec3 reflected = reflect(-vViewVector / vDistance, n);
+            direction = reflected.xz * (1.0 - abs(reflected.y));
+          }
+        #endif
+      }
+      #if defined(RAIN_RECEIVING_WATER) && !defined(MODERN_WATER)
+        if (gl_FrontFacing) direction += rainWaterSlope(vWorldPosition);
+      #endif
+      vec4 envColor = missionReflection(direction, envOffset);
+      finalColor = baseColor + envColor.rgb * envColor.a * uEnvMapIntensity;
+      ${toneMapDisplayColor("finalColor")}
     }
-
-    envUV = envUV * 0.5 + 0.5;
-    envUV.x += A1 * Q3;
-    envUV.y += A2 * Q3;
-
-    vec4 envColor = texture2D(uEnvMapTexture, envUV);
-    vec3 finalColor = baseColor + envColor.rgb * envColor.a * uEnvMapIntensity;
-
-    // Note: Tribes 2 water does NOT use lighting - Phase 2 (lightmap) is disabled
-    // in the original engine. Water colors come directly from textures.
 
     gl_FragColor = vec4(finalColor, combinedAlpha);
 
     // Apply volumetric fog using shared Torque-style fog shader
     ${fogFragmentShader}
+    #include <premultiplied_alpha_fragment>
+    #ifdef PREMULTIPLIED_ALPHA
+      // Stochastic rounding at display precision prevents low-contrast water
+      // gradients from collecting into visible contours over a dark bed.
+      float rounding = fract(52.9829189 * fract(dot(gl_FragCoord.xy, vec2(0.06711056, 0.00583715)))) - 0.5;
+      gl_FragColor.rgb += (rounding / 255.0) * smoothstep(0.0, 0.03, gl_FragColor.a);
+    #endif
   }
 `;
+
+  return { vertexShader, fragmentShader };
+}
+
+export const classicWaterShaders = createWaterShaders();
 
 export function createWaterMaterial(options?: {
   opacity?: number;
@@ -205,12 +276,47 @@ export function createWaterMaterial(options?: {
   envMapIntensity?: number;
   baseTexture?: Texture | null;
   envMapTexture?: Texture | null;
+  liquidType?: number;
 }): ShaderMaterial {
+  const stagnant = options?.liquidType === LIQUID_TYPES.stagnantwater;
+  const ocean = options?.liquidType === LIQUID_TYPES.oceanwater;
+  const waveMagnitude = options?.waveMagnitude ?? 1;
   const material = new ShaderMaterial({
+    defines: isWaterType(options?.liquidType ?? LIQUID_TYPES.water)
+      ? { RAIN_RECEIVING_WATER: 1 }
+      : {},
     uniforms: {
+      ...UniformsUtils.clone(UniformsLib.lights),
+      ...cloudShadowUniforms,
       uTime: { value: 0 },
       uOpacity: { value: options?.opacity ?? 0.75 },
-      uWaveMagnitude: { value: options?.waveMagnitude ?? 1.0 },
+      uWaveMagnitude: { value: waveMagnitude },
+      uRippleSlope: {
+        value:
+          (stagnant ? 0.052 : ocean ? 0.12 : 0.095) *
+          Math.min(2, Math.sqrt(Math.abs(waveMagnitude))),
+      },
+      uRoughness: { value: stagnant ? 0.24 : ocean ? 0.2 : 0.22 },
+      uRippleNormal: { value: null },
+      uShoreDebris: { value: null },
+      uShoreFoam: { value: null },
+      uRiverLevel: { value: 0 },
+      uSurfaceNormal: { value: null },
+      uBlueCurrent: { value: null },
+      uSwampFilm: { value: null },
+      uSwampNormal: { value: null },
+      uFloatingLeaves: { value: null },
+      uFloatingSlopes: { value: null },
+      uSkyCube: { value: null },
+      allowSkySun: { value: false },
+      skyPaintCurve: { value: new Vector4(0.18, 0, 0, 0) },
+      skyWorldSpace: { value: false },
+      fogBands: { value: new Vector4(0, 60, 0, 0) },
+      skyRadius: { value: 300 },
+      uSkyTint: { value: new Color() },
+      uSkyKind: { value: 0 },
+      ...waterLightUniforms,
+      ...rainSurfaceUniforms,
       uEnvMapIntensity: { value: options?.envMapIntensity ?? 1.0 },
       uBaseTexture: { value: options?.baseTexture ?? null },
       uEnvMapTexture: { value: options?.envMapTexture ?? null },
@@ -219,6 +325,8 @@ export function createWaterMaterial(options?: {
       fogNear: { value: 1 },
       fogFar: { value: 2000 },
       // Volumetric fog uniforms (shared with global fog system)
+      ...sunHazeUniforms,
+      ...volumeFogUniforms,
       fogVolumeData: globalFogUniforms.fogVolumeData,
       cameraHeight: globalFogUniforms.cameraHeight,
       fogEnabled: globalFogUniforms.fogEnabled,
@@ -226,8 +334,7 @@ export function createWaterMaterial(options?: {
       fogRowBase: globalFogUniforms.fogRowBase,
       fogRowStep: globalFogUniforms.fogRowStep,
     },
-    vertexShader,
-    fragmentShader,
+    ...classicWaterShaders,
     transparent: true,
     side: DoubleSide,
     // NOTE: Engine uses glDepthMask(GL_FALSE) for water, but we use depthWrite: true
@@ -237,5 +344,5 @@ export function createWaterMaterial(options?: {
     fog: true,
   });
 
-  return material;
+  return trackWeatherMaterial(material);
 }

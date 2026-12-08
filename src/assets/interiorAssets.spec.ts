@@ -1,14 +1,14 @@
 import { afterEach, expect, it, vi } from "vitest";
-import { Texture } from "three";
+import { Texture, type WebGLRenderer } from "three";
 import { DIFLoader, createDIFModel, type DIFModel } from "../dif/difLoader";
 import { createDIFTestBuffer } from "../dif/difTestFixtures";
-import { loadHtmlTexture } from "./htmlTextures";
+import { loadAssetTexture } from "./htmlTextures";
 import { loadInterior, loadInteriorDependencies } from "./interiorAssets";
 import { SceneAssets } from "./sceneAssets";
 
-vi.mock("./htmlTextures", () => ({ loadHtmlTexture: vi.fn() }));
+vi.mock("./htmlTextures", () => ({ loadAssetTexture: vi.fn() }));
 vi.mock("../loaders", () => ({
-  textureToUrl: (name: string) => `/textures/${name}.png`,
+  textureToUrl: (name: string) => `/textures/${name}`,
 }));
 vi.mock("../logger", () => ({ createLogger: () => ({ warn: vi.fn() }) }));
 
@@ -25,13 +25,15 @@ function deferred<T>() {
 }
 
 it("keeps parse pure and starts referenced images alongside embedded decoding", async () => {
-  const assets = new SceneAssets();
+  const renderer = {} as WebGLRenderer;
+  const assets = new SceneAssets(() => renderer);
   const model = createDIFModel(
-    createDIFTestBuffer({ materialNames: ["test", "unused"] }).buffer,
+    createDIFTestBuffer({ materialNames: ["test.png.ktx2", "unused.png"] })
+      .buffer,
   );
-  expect(loadHtmlTexture).not.toHaveBeenCalled();
+  expect(loadAssetTexture).not.toHaveBeenCalled();
   const image = deferred<Texture>();
-  vi.mocked(loadHtmlTexture).mockReturnValueOnce(image.promise);
+  vi.mocked(loadAssetTexture).mockReturnValueOnce(image.promise);
   let embeddedReady!: (model: DIFModel) => void;
   const load = vi
     .spyOn(DIFLoader.prototype, "load")
@@ -46,8 +48,8 @@ it("keeps parse pure and starts referenced images alongside embedded decoding", 
     dependenciesDone,
   );
   expect(load).toHaveBeenCalledOnce();
-  expect(loadHtmlTexture).toHaveBeenCalledExactlyOnceWith(
-    "/textures/test.png",
+  expect(loadAssetTexture).toHaveBeenCalledExactlyOnceWith(
+    "/textures/test.png.ktx2",
     assets.textures,
     "speculative",
   );
@@ -61,12 +63,31 @@ it("keeps parse pure and starts referenced images alongside embedded decoding", 
   assets.dispose();
 });
 
+it("defers KTX2 transcodes when prefetch runs before a renderer is attached", async () => {
+  const assets = new SceneAssets();
+  const model = createDIFModel(
+    createDIFTestBuffer({ materialNames: ["test.png.ktx2"] }).buffer,
+  );
+  vi.mocked(loadAssetTexture).mockClear();
+  vi.spyOn(DIFLoader.prototype, "load").mockImplementation(function (
+    this: DIFLoader,
+    _url,
+    done,
+  ) {
+    this.onModelParsed?.(model);
+    done(model);
+  });
+  await loadInteriorDependencies("deferred-ktx2.dif", assets);
+  expect(loadAssetTexture).not.toHaveBeenCalled();
+  assets.dispose();
+});
+
 it("warms replacement textures while the geometry and native lightmaps stay live", async () => {
   const assets = new SceneAssets();
   const model = createDIFModel(createDIFTestBuffer().buffer);
   const disposeGeometry = vi.spyOn(model.surfaceMeshes[0].geometry, "dispose");
   const disposeLightMap = vi.spyOn(model.lightMaps[0], "dispose");
-  vi.mocked(loadHtmlTexture).mockResolvedValue(new Texture());
+  vi.mocked(loadAssetTexture).mockResolvedValue(new Texture());
   const load = vi
     .spyOn(DIFLoader.prototype, "load")
     .mockImplementation(function (this: DIFLoader, _url, done) {
@@ -79,7 +100,7 @@ it("warms replacement textures while the geometry and native lightmaps stay live
   assets.refreshTextures();
   expect(oldTextures.disposed).toBe(true);
   await loadInteriorDependencies(url, assets);
-  expect(vi.mocked(loadHtmlTexture).mock.lastCall?.[1]).toBe(assets.textures);
+  expect(vi.mocked(loadAssetTexture).mock.lastCall?.[1]).toBe(assets.textures);
   expect(await loadInterior(url, assets)).toBe(model);
   expect(load).toHaveBeenCalledOnce();
   expect(disposeGeometry).not.toHaveBeenCalled();
@@ -91,7 +112,7 @@ it("warms replacement textures while the geometry and native lightmaps stay live
 
 it("forgets failed models so a subsequent load can retry", async () => {
   const model = createDIFModel(createDIFTestBuffer().buffer);
-  vi.mocked(loadHtmlTexture).mockResolvedValue(new Texture());
+  vi.mocked(loadAssetTexture).mockResolvedValue(new Texture());
   const load = vi
     .spyOn(DIFLoader.prototype, "load")
     .mockImplementationOnce((_url, _done, _progress, fail) =>
@@ -109,7 +130,7 @@ it("forgets failed models so a subsequent load can retry", async () => {
 
 it("retries failed image readiness without reparsing the cached model", async () => {
   const model = createDIFModel(createDIFTestBuffer().buffer);
-  vi.mocked(loadHtmlTexture)
+  vi.mocked(loadAssetTexture)
     .mockRejectedValueOnce(new Error("image offline"))
     .mockResolvedValue(new Texture());
   const load = vi

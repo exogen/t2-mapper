@@ -46,6 +46,105 @@ export type InteriorLightingOptions = {
   dynamicLights?: boolean;
 };
 
+export const rockEdgeWidthUniform = { value: 0.1 };
+
+/** Use the smoothed normal only for the lighting/material varyings. Shadow
+ * bias and terrain contact continue to use the original geometric normal. */
+export function injectDIFSmoothNormals(
+  shader: ShaderSource,
+  enabled: boolean,
+  attribute: "difSmoothNormal" | "difRockNormal" = "difSmoothNormal",
+  rockEdgeSlots = -1,
+) {
+  // Three shares a material's uniforms across its compiled variants.
+  shader.uniforms.difRockEdgeWidth = rockEdgeWidthUniform;
+  if (rockEdgeSlots >= 0) {
+    if (rockEdgeSlots) injectRockEdgeBands(shader, rockEdgeSlots);
+    return;
+  }
+  if (!enabled) return;
+  shader.vertexShader = insertAfterChunk(
+    shader.vertexShader,
+    "common",
+    `attribute vec3 ${attribute};`,
+  );
+  shader.vertexShader = replaceChunk(
+    shader.vertexShader,
+    "normal_vertex",
+    /* glsl */ `
+vec3 difFaceNormal = transformedNormal;
+transformedNormal = normalMatrix * ${attribute};
+#ifdef FLIP_SIDED
+  transformedNormal = -transformedNormal;
+#endif
+#include <normal_vertex>
+transformedNormal = difFaceNormal;
+`,
+  );
+}
+
+function injectRockEdgeBands(shader: ShaderSource, count: number) {
+  const slots = Array.from({ length: count }, (_, i) => i);
+  const bands = slots.map(
+    (i) => `vRockEdgeBand${Math.floor(i / 4)}.${"xyzw"[i % 4]}`,
+  );
+  const varyings = [
+    "varying vec3 vRockCornerNormal;",
+    ...slots
+      .filter((i) => i % 4 === 0)
+      .map((i) => `varying vec4 vRockEdgeBand${i / 4};`),
+  ].join("\n");
+  shader.vertexShader = insertAfterChunk(
+    shader.vertexShader,
+    "common",
+    `
+${varyings}
+attribute vec3 difRockEdgeNormal;
+uniform float difRockEdgeWidth;
+${slots.map((i) => `attribute vec4 difRockEdge${i};`).join("\n")}
+float rockBandDistance(vec4 edge, vec3 face) {
+  vec3 g = normalMatrix * edge.xyz;
+  float slope = length(g - face * dot(face, g));
+  // Keep the inner half of the edge-to-centroid distance on the flat face.
+  return edge.w / max(1.e-8, min(0.5, difRockEdgeWidth * slope));
+}`,
+  );
+  shader.vertexShader = insertAfterChunk(
+    shader.vertexShader,
+    "normal_vertex",
+    `
+vec3 rockFace = normalize(transformedNormal);
+vec3 rockCorner = normalMatrix * difRockEdgeNormal;
+#ifdef FLIP_SIDED
+  rockCorner = -rockCorner;
+#endif
+vRockCornerNormal = normalize(rockCorner);
+${slots.map((i) => `${bands[i]} = rockBandDistance(difRockEdge${i}, rockFace);`).join("\n")}`,
+  );
+  shader.fragmentShader = insertAfterChunk(
+    shader.fragmentShader,
+    "common",
+    varyings,
+  );
+  // Both the neighbour paint's tangent frame in map_fragment and Three's
+  // primary tangent frame in normal_fragment_begin need the same base.
+  const nearest = bands.reduce((a, b) => `min(${a}, ${b})`);
+  shader.fragmentShader = insertAfterChunk(
+    shader.fragmentShader,
+    "clipping_planes_fragment",
+    `
+#ifndef FLAT_SHADED
+  vec3 rockLightingNormal = mix(vRockCornerNormal, vNormal, smoothstep(0.0, 1.0, ${nearest}));
+  #define vNormal rockLightingNormal
+#endif`,
+  );
+  shader.fragmentShader = insertAfterChunk(
+    shader.fragmentShader,
+    "normal_fragment_begin",
+    "#undef vNormal",
+  );
+}
+
 export function injectInteriorLighting(
   shader: ShaderSource,
   options: InteriorLightingOptions,
@@ -56,23 +155,11 @@ export function injectInteriorLighting(
   // Inside surfaces: lightmap only (no scene lighting)
   shader.uniforms.useSceneLighting = { value: isOutsideVisible };
 
-  // Debug color: blue for outside visible, red for inside
-  // Only used when DEBUG_MODE define is set
-  shader.uniforms.interiorDebugColor = {
-    value: isOutsideVisible
-      ? new Vector3(0.0, 0.4, 1.0)
-      : new Vector3(1.0, 0.2, 0.0),
-  };
-
-  // Add color space functions and uniform
   shader.fragmentShader = insertAfterChunk(
     shader.fragmentShader,
     "common",
     `${glslColorSpace}
-${glslDebugGrid}
-uniform bool useSceneLighting;
-uniform vec3 interiorDebugColor;
-`,
+uniform bool useSceneLighting;`,
   );
 
   // The sun (directional loop) keeps the stock Lambert RE_Direct for the
@@ -148,6 +235,27 @@ outgoingLight = resultLinear + totalEmissiveRadiance;
 `,
   );
 
+  injectInteriorDebugGrid(shader, isOutsideVisible);
+}
+
+export function injectInteriorDebugGrid(
+  shader: ShaderSource,
+  isOutsideVisible: boolean,
+): void {
+  // Debug color: blue for outside visible, red for inside
+  // Only used when DEBUG_MODE define is set
+  shader.uniforms.interiorDebugColor = {
+    value: isOutsideVisible
+      ? new Vector3(0.0, 0.4, 1.0)
+      : new Vector3(1.0, 0.2, 0.0),
+  };
+
+  shader.fragmentShader = insertAfterChunk(
+    shader.fragmentShader,
+    "common",
+    `${glslDebugGrid}
+uniform vec3 interiorDebugColor;`,
+  );
   // Add debug grid overlay AFTER opaque_fragment sets gl_FragColor
   // This ensures our debug visualization isn't affected by the Torque lighting calculations
   shader.fragmentShader = insertBeforeChunk(

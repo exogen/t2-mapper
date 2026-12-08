@@ -1,7 +1,7 @@
 import { Box3, Object3D, Vector3, type Camera } from "three";
 import { playerForEntity } from "../state/playerResolver";
 import { getKeyframeAtTime } from "../stream/playbackUtils";
-import { textureToUrl } from "../loaders";
+import { textureImageToUrl } from "../loaders";
 import { streamClock, streamPlaybackStore } from "../state/streamPlaybackStore";
 import { streamSnapshotStore } from "../state/streamSnapshotStore";
 import { commandCircuitStore } from "../state/commandCircuitStore";
@@ -44,8 +44,8 @@ const NAME_HEIGHT = -0.2;
  */
 const HIDE_DELAY_FRAMES = 15;
 
-const IFF_FRIENDLY_URL = textureToUrl("gui/hud_alliedtriangle");
-const IFF_ENEMY_URL = textureToUrl("gui/hud_enemytriangle");
+const IFF_FRIENDLY_URL = textureImageToUrl("gui/hud_alliedtriangle");
+const IFF_ENEMY_URL = textureImageToUrl("gui/hud_enemytriangle");
 
 // ── Layout (CSS pixels, mirroring the old PlayerNameplate.module.css) ──
 

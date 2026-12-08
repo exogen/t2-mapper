@@ -134,7 +134,8 @@ export function terrainHoleAt(x: number, y: number): boolean {
 /**
  * The height MAP at a Torque-space point — the surface the heightfield
  * describes, holes included, interpolated on the same Split45
- * triangles the ray walker tests. Null only when no terrain is loaded.
+ * triangles the ray walker tests. An optional output receives dh/dx and
+ * dh/dy in Torque world units on that triangle. Null when no terrain is loaded.
  *
  * This is not "what a ray would hit": the ray skips empty squares,
  * because a camera or a projectile over the mouth of a bunker is
@@ -142,7 +143,11 @@ export function terrainHoleAt(x: number, y: number): boolean {
  * the terrain as a surface, and Raindance's generators sit under
  * exactly such a hole.
  */
-export function terrainHeightAt(x: number, y: number): number | null {
+export function terrainHeightAt(
+  x: number,
+  y: number,
+  slope?: { x: number; y: number },
+): number | null {
   const data = collisionState().terrain;
   if (!data) return null;
   const gx = x / data.squareSize + HALF_SIZE;
@@ -157,14 +162,31 @@ export function terrainHeightAt(x: number, y: number): number | null {
   const hD = cornerHeight(data, col + 1, row + 1);
   // Same diagonal rule as testSquare: A–D on Split45 squares, B–C
   // otherwise. Each branch is the plane through that triangle's corners.
+  let dx: number, dy: number, height: number;
   if (((col ^ row) & 1) === 0) {
-    return fx >= fy
-      ? hA + (hB - hA) * fx + (hD - hB) * fy
-      : hA + (hC - hA) * fy + (hD - hC) * fx;
+    if (fx >= fy) {
+      dx = hB - hA;
+      dy = hD - hB;
+      height = hA + dx * fx + dy * fy;
+    } else {
+      dx = hD - hC;
+      dy = hC - hA;
+      height = hA + dy * fy + dx * fx;
+    }
+  } else if (fx + fy <= 1) {
+    dx = hB - hA;
+    dy = hC - hA;
+    height = hA + dx * fx + dy * fy;
+  } else {
+    dx = hD - hC;
+    dy = hD - hB;
+    height = hD - dy * (1 - fy) - dx * (1 - fx);
   }
-  return fx + fy <= 1
-    ? hA + (hB - hA) * fx + (hC - hA) * fy
-    : hD + (hB - hD) * (1 - fy) + (hC - hD) * (1 - fx);
+  if (slope) {
+    slope.x = dx / data.squareSize;
+    slope.y = dy / data.squareSize;
+  }
+  return height;
 }
 
 /**
@@ -173,7 +195,10 @@ export function terrainHeightAt(x: number, y: number): number | null {
  * (x = Torque y, y = height, z = Torque x), three vertices per triangle —
  * the receiver polygons a projected shadow is drawn onto (the engine's
  * TerrainBlock::buildPolyList). The split rule matches testSquare and the
- * rendered geometry. Returns the number of floats appended.
+ * rendered geometry. An optional world-space height range skips whole squares
+ * outside the interval. Rendered tiles cover the whole rectangle and only
+ * the primary tile has holes, matching terrainView. Returns the number of
+ * floats appended.
  */
 export function terrainTrianglesInBox(
   minX: number,
@@ -182,26 +207,33 @@ export function terrainTrianglesInBox(
   maxY: number,
   out: number[],
   facing?: TriangleFacing,
+  heightRange?: { min: number; max: number },
+  tiles: "collision" | "rendered" = "collision",
 ): number {
   const data = collisionState().terrain;
   if (!data) return 0;
   const sq = data.squareSize;
   const col0 = Math.floor(minX / sq + HALF_SIZE);
   const row0 = Math.floor(minY / sq + HALF_SIZE);
-  // The heightfield repeats every TERRAIN_SIZE squares; a wider rectangle
-  // would only emit duplicates.
-  const col1 = Math.min(
-    Math.floor(maxX / sq + HALF_SIZE),
-    col0 + TERRAIN_SIZE - 1,
-  );
-  const row1 = Math.min(
-    Math.floor(maxY / sq + HALF_SIZE),
-    row0 + TERRAIN_SIZE - 1,
-  );
+  // Collision queries need at most one period. A world-space render target
+  // needs the triangles at each visible copy's actual coordinates.
+  const maxOffset = tiles === "rendered" ? Infinity : TERRAIN_SIZE - 1;
+  const col1 = Math.min(Math.floor(maxX / sq + HALF_SIZE), col0 + maxOffset);
+  const row1 = Math.min(Math.floor(maxY / sq + HALF_SIZE), row0 + maxOffset);
   const start = out.length;
   for (let row = row0; row <= row1; row++) {
+    const primaryRow = row >= 0 && row < TERRAIN_SIZE;
     for (let col = col0; col <= col1; col++) {
-      if (data.holes?.[(row & 0xff) * TERRAIN_SIZE + (col & 0xff)]) continue;
+      const index = (row & 0xff) * TERRAIN_SIZE + (col & 0xff);
+      if (
+        (data.holes?.[index] &&
+          (tiles === "collision" ||
+            (primaryRow && col >= 0 && col < TERRAIN_SIZE))) ||
+        (heightRange &&
+          (data.maxHeights[index] < heightRange.min ||
+            data.minHeights[index] > heightRange.max))
+      )
+        continue;
       const x0 = (col - HALF_SIZE) * sq;
       const y0 = (row - HALF_SIZE) * sq;
       const x1 = x0 + sq;

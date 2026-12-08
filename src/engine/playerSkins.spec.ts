@@ -108,22 +108,46 @@ describe("player skin manifest", () => {
         material.name.includes("base."),
       )!;
       const urls = await materialUrls(shape, base.name.replaceAll("\\", "/"));
-      const { getUrlForPath } = await import("../loaders");
-      expect(urls(skin)[0]).toBe(getUrlForPath(path));
+      const { getUrlForPath, originalTextureUrl } = await import("../loaders");
+      expect(originalTextureUrl(urls(skin)[0])).toBe(getUrlForPath(path));
       expect(fetch).not.toHaveBeenCalled();
     },
   );
 
   it("uses the regular team texture when the preference is absent or unavailable", async () => {
     const urls = await materialUrls("light_male.dts", "skins/base.lmale");
-    const { getUrlForPath } = await import("../loaders");
+    const { getUrlForPath, originalTextureUrl } = await import("../loaders");
     const teamUrl = getUrlForPath("textures/skins/beagle.lmale.png");
-    expect(urls(undefined, "beagle")[0]).toBe(teamUrl);
-    expect(urls("missing", "beagle")[0]).toBe(teamUrl);
-    expect(urls("baseb", "beagle")[0]).toBe(
+    expect(originalTextureUrl(urls(undefined, "beagle")[0])).toBe(teamUrl);
+    expect(originalTextureUrl(urls("missing", "beagle")[0])).toBe(teamUrl);
+    expect(originalTextureUrl(urls("baseb", "beagle")[0])).toBe(
       getUrlForPath("textures/skins/baseb.lmale.png"),
     );
     expect(urls("missing", "alsoMissing")[0]).toBeUndefined();
+  });
+
+  it("resolves a cached skin again when its texture format changes", async () => {
+    const urls = await materialUrls("light_male.dts", "skins/base.lmale");
+    const { getResourceMap } = await import("../manifest");
+    const { getUrlForPath } = await import("../loaders");
+    const { settingsStore } = await import("../state/settingsStore");
+    const path = "textures/skins/beagle.lmale.png";
+    const variant = path + ".ktx2";
+    const resources = getResourceMap();
+    const previous = resources[variant];
+    try {
+      resources[variant] = [variant, ["skins.vl2"]];
+      settingsStore.setState({
+        hdTexturesEnabled: false,
+        loadKtx2Textures: true,
+      });
+      expect(urls("beagle")[0]).toBe(getUrlForPath(variant));
+      settingsStore.setState({ loadKtx2Textures: false });
+      expect(urls("beagle")[0]).toBe(getUrlForPath(path));
+    } finally {
+      if (previous) resources[variant] = previous;
+      else delete resources[variant];
+    }
   });
 
   it("shares the pending request and caches its custom skin lookup", async () => {
@@ -136,7 +160,10 @@ describe("player skin manifest", () => {
     expect(loadSkinManifest()).toBe(pending);
     expect(light("custom")).toEqual([]);
     await pending;
-    expect(light("beagle")[0]).toMatch(/\/skins\/beagle\.lmale_512\.png$/);
+    const { originalTextureUrl } = await import("../loaders");
+    expect(originalTextureUrl(light("beagle")[0])).toMatch(
+      /\/skins\/beagle\.lmale_512\.png$/,
+    );
     expect(light("custom", "beagle")).toEqual([
       "https://assets.tribes2.online/skins/files/custom.lmale.png",
     ]);
@@ -168,9 +195,14 @@ describe("player skin manifest", () => {
     const missing = getPlayerSkinSelection("light_male.dts", "Missing");
 
     const root = "https://assets.tribes2.online/skins/files/Team%20PSYOP";
-    for (const enabled of [true, false, true]) {
-      settingsStore.setState({ hdTexturesEnabled: enabled });
-      const lightUrl = `${root}.lmale${enabled ? "" : "@1x"}.png`;
+    for (const [graphicsMode, hdTexturesEnabled, suffix] of [
+      ["classic", false, "@1x"],
+      ["classic", true, ""],
+      ["modern", true, "@1x"],
+      ["classic", true, ""],
+    ] as const) {
+      settingsStore.setState({ graphicsMode, hdTexturesEnabled });
+      const lightUrl = `${root}.lmale${suffix}.png`;
       expect(playerSkinUrls("skins/base.lmale", preferred)).toEqual([lightUrl]);
       expect(playerSkinUrls("skins/base.lmale", team)).toEqual([lightUrl]);
       expect(playerSkinUrls("skins/base.hmale", heavy)).toEqual([

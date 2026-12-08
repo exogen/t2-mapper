@@ -6,7 +6,7 @@
  */
 
 import type { Mesh, Object3D } from "three";
-import { getDTSCollisionMeshes } from "../dts/dtsCollision";
+import { getShapeCollisionMeshes } from "../dts/dtsCollision";
 import { DIFCollisionMesh } from "../dif/difCollision";
 import type { DIFModel } from "../dif/difLoader";
 
@@ -54,7 +54,7 @@ export function staticShapeColliderMeshes(options: {
 }): Mesh[] | null {
   const { root, type } = options;
   if (!OCCLUDER_SHAPE_TYPES.has(type)) return null;
-  const meshes = getDTSCollisionMeshes(
+  const meshes = getShapeCollisionMeshes(
     root,
     type === "TSStatic" ? "TSStatic" : "ShapeBase",
   );

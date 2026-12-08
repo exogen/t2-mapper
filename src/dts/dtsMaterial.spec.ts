@@ -1,5 +1,6 @@
 import { afterEach, expect, it, vi } from "vitest";
 import { LinearFilter, Texture } from "three";
+import { bindBitmapSamplerSource } from "../assets/dtsTextureSampler";
 import { createDTSMaterial } from "./dtsModel";
 import { createDTSTestShape } from "./dtsTestFixtures";
 import { DTSMaterialFlags } from "./dtsTypes";
@@ -42,6 +43,13 @@ it("keeps zero-border mip levels transparent and preserves their interior", () =
   const mip = texture.mipmaps[1] as { data: Uint8ClampedArray };
   expect(Array.from(mip.data.subarray(0, 4))).toEqual([0, 0, 0, 0]);
   expect(Array.from(mip.data.subarray(20, 24))).toEqual([255, 255, 255, 255]);
+
+  const replacement = { width: 4, height: 4 };
+  bindBitmapSamplerSource(texture, new Texture(replacement));
+  expect(texture.mipmaps).toHaveLength(0);
+  texture.onUpdate!(texture);
+  expect(texture.mipmaps).toHaveLength(3);
+  expect(texture.mipmaps[0]).toBe(replacement);
 });
 
 it("lets NoMipMap override border-mipmap generation", () => {

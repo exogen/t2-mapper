@@ -18,6 +18,12 @@ import {
   type DIFSurface,
 } from "./dif";
 import { DIFCollision } from "./difCollision";
+import { installDIFRockSeams } from "./difRockSeams";
+import {
+  computeDIFSmoothNormals,
+  writeRockEdgeBands,
+} from "./difSmoothNormals";
+import { DEFAULT_FACE_SMOOTHING_ANGLE } from "../graphicsSettings";
 import { imageWorkQueue } from "../assets/imageWorkQueue";
 
 /** DIF has surface flags and texture names, not DTS material flags. */
@@ -52,6 +58,10 @@ export interface DIFModel {
   /** Collision always uses file-order detail 0, independently of rendering. */
   collision: DIFCollision;
   collisionLightMaps: Texture[];
+  enableRockSeams(): void;
+  enableRockNormals(): void;
+  setRockEdgeAngle(angle: number): void;
+  setSmoothingAngle(angle: number): void;
 }
 
 /**
@@ -99,7 +109,7 @@ export function createDIFModel(buffer: ArrayBuffer, detailIndex = 0): DIFModel {
     const key = `${surface.textureIndex}/${normalMap}/${alarmMap}/${surface.flags}`;
     let batch = batches.get(key);
     if (!batch) {
-      const material = new DIFMaterial({ toneMapped: false });
+      const material = new DIFMaterial();
       material.resourcePath = interior.materialNames[surface.textureIndex];
       material.name = material.resourcePath;
       material.surfaceFlags = surface.flags;
@@ -120,6 +130,7 @@ export function createDIFModel(buffer: ArrayBuffer, detailIndex = 0): DIFModel {
   }
 
   const surfaceMeshes: DIFMesh[] = [];
+  const batchSurfaces: DIFSurface[][] = [];
   for (const batch of batches.values()) {
     // Allocate final GPU buffers once, avoiding growable JS arrays and copies.
     const positions = new Float32Array(batch.vertexCount * 3);
@@ -178,7 +189,72 @@ export function createDIFModel(buffer: ArrayBuffer, detailIndex = 0): DIFModel {
     mesh.name = `${batch.material.name}:${surfaceMeshes.length}`;
     mesh.castShadow = mesh.receiveShadow = true;
     surfaceMeshes.push(mesh);
+    batchSurfaces.push(batch.surfaces);
     scene.add(mesh);
+  }
+  let smoothingAngle: number | undefined;
+  let rockNormals = false;
+  let rockEdgeAngle: number | undefined;
+  let rockSeams = false;
+  function enableRockSeams() {
+    if (rockSeams) return;
+    installDIFRockSeams(interior, batchSurfaces, surfaceMeshes);
+    rockSeams = true;
+  }
+  function updateNormals(
+    angle: number,
+    key: "difSmoothNormal" | "difRockNormal" | "difRockEdgeNormal",
+  ) {
+    const building = key === "difSmoothNormal";
+    const edges =
+      key === "difRockEdgeNormal"
+        ? new Map<DIFSurface, [number, number][]>()
+        : undefined;
+    const smoothNormals = computeDIFSmoothNormals(
+      interior,
+      angle,
+      building ? "building" : "rock",
+      edges,
+    );
+    for (const [i, { geometry }] of surfaceMeshes.entries()) {
+      const surfaces = batchSurfaces[i];
+      if (edges) writeRockEdgeBands(geometry, surfaces, edges);
+      const flat = geometry.getAttribute("normal").array as Float32Array;
+      // Retain once allocated so toggling the angle can reuse GPU buffers and
+      // shader programs; batches that never qualify keep their flat path.
+      let attribute = geometry.getAttribute(key) as BufferAttribute | undefined;
+      if (!attribute) {
+        if (
+          (edges && !geometry.userData.rockEdgeSlots) ||
+          (building && !surfaces.some((surface) => smoothNormals.has(surface)))
+        )
+          continue;
+        attribute = new BufferAttribute(new Float32Array(flat.length), 3);
+        geometry.setAttribute(key, attribute);
+      }
+      const data = attribute.array as Float32Array;
+      data.set(flat);
+      let offset = 0;
+      for (const surface of surfaces) {
+        const smooth = smoothNormals.get(surface);
+        const length = surface.windingCount * 3;
+        if (smooth) {
+          for (let j = 0; j < length; j += 3) {
+            data[offset + j] = smooth[j + 1];
+            data[offset + j + 1] = smooth[j + 2];
+            data[offset + j + 2] = smooth[j];
+          }
+        }
+        offset += length;
+      }
+      attribute.needsUpdate = true;
+    }
+  }
+  function setSmoothingAngle(angle: number) {
+    if (angle === smoothingAngle) return;
+    smoothingAngle = angle;
+    updateNormals(angle, "difSmoothNormal");
+    if (rockNormals) updateNormals(angle, "difRockNormal");
   }
   return {
     scene,
@@ -187,6 +263,23 @@ export function createDIFModel(buffer: ArrayBuffer, detailIndex = 0): DIFModel {
     interior,
     collision,
     collisionLightMaps,
+    enableRockSeams,
+    enableRockNormals() {
+      if (!rockNormals) {
+        rockNormals = true;
+        updateNormals(
+          smoothingAngle ?? DEFAULT_FACE_SMOOTHING_ANGLE,
+          "difRockNormal",
+        );
+      }
+      enableRockSeams();
+    },
+    setRockEdgeAngle(angle) {
+      if (angle === rockEdgeAngle) return;
+      rockEdgeAngle = angle;
+      updateNormals(angle, "difRockEdgeNormal");
+    },
+    setSmoothingAngle,
   };
 }
 

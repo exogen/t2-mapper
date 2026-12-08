@@ -57,6 +57,17 @@ export function insertBeforeChunk(
   return replaceChunk(src, chunk, `${code}\n#include <${chunk}>`);
 }
 
+/** Apply the scene tone curve to a display-encoded shader variable. */
+export function toneMapDisplayColor(variable: string): string {
+  // Torque composites its painted layers in sRGB. Run the scene curve in
+  // linear light while retaining that blend and its alpha coverage.
+  return `
+    #ifdef TONE_MAPPING
+      ${variable} = sRGBTransferOETF(vec4(toneMapping(sRGBTransferEOTF(vec4(${variable}, 1.0)).rgb), 1.0)).rgb;
+    #endif
+  `;
+}
+
 /** sRGB ↔ Linear conversion functions. */
 export const glslColorSpace = /* glsl */ `
 vec3 torqueLinearToSRGB(vec3 linear) {

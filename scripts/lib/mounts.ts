@@ -1,44 +1,39 @@
-/** Authored mount-node transforms from DTS, in entity-local Three space. */
-import { Matrix4, Quaternion, Vector3 } from "three";
-import type { MountTransform } from "@/src/manifest";
-import { dtsQuaternion, dtsVector } from "../../src/dts/dtsGeometry";
-import type { DTSShapeData } from "../../src/dts/dtsTypes";
-export type { MountTransform };
-const unit = new Vector3(1, 1, 1);
-const placement = new Matrix4().makeRotationY(Math.PI / 2);
-const inversePlacement = placement.clone().invert();
-function round(values: number[]): number[] {
-  return values.map((v) => Math.round(v * 1e5) / 1e5 || 0);
-}
+import { readFile } from "node:fs/promises";
+import path from "node:path";
+import { parseDTS } from "../../src/dts/dts";
+import { getDTSObjectMountTransform } from "../../src/dts/dtsMount";
+import { getDTSNodeLookup } from "../../src/dts/dtsNodeLookup";
+import { winningSourcePath, type ResourceEntry } from "../../src/resourcePaths";
+import type { MissionMountTable } from "../../src/torqueScript/missionMountData";
 
-export function extractMountTransforms(
-  shape: DTSShapeData,
-): Record<string, MountTransform> | null {
-  const transforms: Matrix4[] = [];
-  let mounts: Record<string, MountTransform> | null = null;
-  for (let i = 0; i < shape.nodes.length; i++) {
-    const node = shape.nodes[i];
-    const matrix = new Matrix4().compose(
-      dtsVector(shape.defaultTranslations, i * 3),
-      dtsQuaternion(shape.defaultRotations, i * 4),
-      unit,
-    );
-    if (node.parentIndex >= 0) matrix.premultiply(transforms[node.parentIndex]);
-    transforms.push(matrix);
-    const name = shape.names[node.nameIndex];
-    if (!/^(mount\d+|mountpoint)$/i.test(name)) continue;
-    const entity = matrix
-      .clone()
-      .premultiply(placement)
-      .multiply(inversePlacement);
-    const position = new Vector3(),
-      rotation = new Quaternion(),
-      scale = new Vector3();
-    entity.decompose(position, rotation, scale);
-    (mounts ??= {})[name.toLowerCase()] = {
-      position: round(position.toArray()),
-      rotation: round(rotation.toArray()),
-    };
+/** Bake the same default node transforms the engine uses, from each winning DTS. */
+export async function buildMissionMountTable(
+  resources: Record<string, ResourceEntry>,
+  baseDir: string,
+): Promise<MissionMountTable> {
+  const table: MissionMountTable = {};
+  for (const [key, entry] of Object.entries(resources)) {
+    if (!key.endsWith(".dts")) continue;
+    const source = winningSourcePath(entry);
+    try {
+      const bytes = await readFile(path.join(baseDir, source));
+      const shape = parseDTS(
+        bytes.buffer.slice(
+          bytes.byteOffset,
+          bytes.byteOffset + bytes.byteLength,
+        ),
+      );
+      const mounts: MissionMountTable[string] = {};
+      for (const [slot, node] of getDTSNodeLookup(shape).mounts.entries()) {
+        if (node >= 0)
+          mounts[`mount${slot}`] = getDTSObjectMountTransform(shape, slot)!;
+      }
+      const grip = getDTSObjectMountTransform(shape, "mountPoint");
+      if (grip) mounts.mountpoint = grip;
+      if (Object.keys(mounts).length) table[key] = mounts;
+    } catch (cause) {
+      throw new Error("Cannot bake mount transforms for " + source, { cause });
+    }
   }
-  return mounts;
+  return table;
 }

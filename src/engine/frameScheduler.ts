@@ -24,8 +24,8 @@ const STAGES: readonly FrameStage[] = [
 ].sort((a, b) => a - b);
 
 interface Subscription {
+  sequence: number;
   callback: FrameCallback;
-  removed: boolean;
 }
 
 interface StageBatch {
@@ -40,34 +40,36 @@ interface StageBatch {
  * (an earlier callback may have disposed what it updates).
  */
 export class FrameScheduler {
-  private readonly callbacks = new Map<FrameStage, readonly Subscription[]>();
+  private readonly callbacks = new Map<FrameStage, Set<Subscription>>();
+  private sequence = 0;
 
   /** Every stage, lowest first. */
   static readonly stages = STAGES;
 
   add(stage: FrameStage, callback: FrameCallback): () => void {
-    const subscription: Subscription = { callback, removed: false };
-    this.callbacks.set(stage, [
-      ...(this.callbacks.get(stage) ?? []),
-      subscription,
-    ]);
+    let subscriptions = this.callbacks.get(stage);
+    if (!subscriptions) {
+      subscriptions = new Set();
+      this.callbacks.set(stage, subscriptions);
+    }
+    const subscription = { sequence: ++this.sequence, callback };
+    subscriptions.add(subscription);
     return () => {
-      if (subscription.removed) return;
-      subscription.removed = true;
-      const current = this.callbacks.get(stage);
-      if (current)
-        this.callbacks.set(
-          stage,
-          current.filter((s) => s !== subscription),
-        );
+      if (subscriptions.delete(subscription) && !subscriptions.size)
+        this.callbacks.delete(stage);
     };
   }
 
   run(stage: FrameStage, frame: FrameContext): void {
     const subscriptions = this.callbacks.get(stage);
     if (!subscriptions) return;
-    for (const subscription of subscriptions)
-      if (!subscription.removed) subscription.callback(frame);
+    // The Set preserves registration order and skips removals during a pass.
+    // Stop before any new subscriptions added by the callbacks in this run.
+    const sequence = this.sequence;
+    for (const subscription of subscriptions) {
+      if (subscription.sequence > sequence) break;
+      subscription.callback(frame);
+    }
   }
 
   /** Every stage in order, as one frame. */

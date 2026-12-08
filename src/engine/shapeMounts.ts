@@ -145,6 +145,10 @@ export class ImageMounts {
       },
     };
     const build = (shape: DTSModel) => {
+      if (mounted.model) {
+        root.remove(mounted.model.root);
+        mounted.model.dispose();
+      }
       const model = createShapeModel(this.engine, {
         model: shape,
         shapeName: image.shapeName!,

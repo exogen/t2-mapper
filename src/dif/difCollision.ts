@@ -133,6 +133,39 @@ export class DIFCollision {
     return zone === 0x0fff ? -1 : zone;
   }
 
+  /** Test a static lighting segment without identifying the hit polygon. */
+  blocksLight(start: Vector3, end: Vector3, node = 0, t0 = 0, t1 = 1): boolean {
+    const nodes = this.interior.bspNodes;
+    if (!nodes.length) return false;
+    while (!(node & 0x8000)) {
+      const branch = nodes[node];
+      const plane = this.planes[branch.planeIndex & 0x7fff];
+      const d = plane.distanceToPoint(start);
+      const slope = plane.distanceToPoint(end) - d;
+      const a = d + t0 * slope,
+        b = d + t1 * slope;
+      if (a >= 0 && b >= 0) node = branch.frontIndex;
+      else if (a <= 0 && b <= 0) node = branch.backIndex;
+      else {
+        const split = -d / slope;
+        const front = a > 0;
+        if (
+          this.blocksLight(
+            start,
+            end,
+            front ? branch.frontIndex : branch.backIndex,
+            t0,
+            split,
+          )
+        )
+          return true;
+        node = front ? branch.backIndex : branch.frontIndex;
+        t0 = split;
+      }
+    }
+    return Boolean(node & 0x4000);
+  }
+
   /** Writes a reusable result. A solid start hits at t=0, including zero-length rays. */
   castRay(start: Vector3, end: Vector3, out: DIFRayHit): boolean {
     if (!this.interior.bspNodes.length) return false;

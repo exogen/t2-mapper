@@ -2,6 +2,7 @@ import type { LoadingManager, Texture } from "three";
 import type { AssetLoadPriority } from "../assets/assetLoadQueue";
 import { loadBitmapTextureAsync } from "../assets/bitmapTextures";
 import type { SceneAssets } from "../assets/sceneAssets";
+import { dtsRequiresZeroBorderMipmaps } from "../dts/dtsTextures";
 import { textureToUrl } from "../loaders";
 import { warmParticleTexture } from "../particles/particleRenderer";
 import type { DemoResourceHint } from "../stream/demoResourceLookahead";
@@ -19,15 +20,21 @@ type ResourceWarmupEngine = Pick<
   "assetLoadingManager" | "currentHost" | "sceneAssets" | "whenHost"
 >;
 
-async function warmFirstBitmap(
+async function warmFirstSkinTexture(
   urls: ReadonlySet<string>,
   textures: SceneAssets,
+  allowCompressed: boolean,
 ): Promise<void> {
   let failure: unknown;
   for (const url of urls) {
     textures.signal.throwIfAborted();
     try {
-      await loadBitmapTextureAsync(url, textures, "speculative");
+      await loadBitmapTextureAsync(
+        url,
+        textures,
+        "speculative",
+        allowCompressed,
+      );
       return;
     } catch (error) {
       failure = error;
@@ -66,9 +73,10 @@ async function warmPlayerSkinVariants(
       if (!path || material.flagNames.has("IflMaterial")) return;
       const variants = playerSkinUrls(path, skin);
       if (variants.length)
-        return warmFirstBitmap(
+        return warmFirstSkinTexture(
           new Set([...variants, textureToUrl(path)]),
           textures,
+          !dtsRequiresZeroBorderMipmaps(material.source?.flags ?? 0),
         );
     }),
   );

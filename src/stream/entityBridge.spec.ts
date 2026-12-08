@@ -10,6 +10,7 @@ import type {
   ForceFieldBareEntity,
 } from "../state/gameEntityTypes";
 import { ForceFieldState } from "./forceFieldState";
+import { sunFromGhost } from "../scene/ghostToScene";
 
 function shape(overrides: Partial<StreamEntity> = {}): StreamEntity {
   return {
@@ -26,6 +27,19 @@ function shape(overrides: Partial<StreamEntity> = {}): StreamEntity {
 }
 
 describe("streamed render entity updates", () => {
+  it("publishes a changed mission sun to the lighting selector", () => {
+    const sun = sunFromGhost(7, { direction: { x: 0, y: 0, z: -1 } });
+    const stream = shape({ type: "Sun", className: "Sun", sceneData: sun });
+    const rendered = streamEntityToGameEntity(stream)!;
+    const moved = sunFromGhost(7, { direction: { x: 1, y: 0, z: 0 } }, sun);
+    expect(
+      updateGameEntityFromStream(rendered, { ...stream, sceneData: moved }),
+    ).toBe(true);
+    expect(rendered.renderType === "Sun" && rendered.sunData).toBe(moved);
+    expect(
+      updateGameEntityFromStream(rendered, { ...stream, sceneData: moved }),
+    ).toBe(false);
+  });
   it("keeps target types current without remounting flag items", () => {
     const initial = shape({ type: "Item", targetTypeName: "Flag" });
     const rendered = streamEntityToGameEntity(initial) as ShapeEntity;

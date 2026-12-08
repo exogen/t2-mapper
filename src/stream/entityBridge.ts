@@ -60,6 +60,15 @@ export function updateGameEntityFromStream(
 
   // Type-specific fields.
   switch (renderEntity.renderType) {
+    case "Sun":
+      if (
+        stream.sceneData?.className === "Sun" &&
+        renderEntity.sunData !== stream.sceneData
+      ) {
+        renderEntity.sunData = stream.sceneData;
+        structural = true;
+      }
+      break;
     case "Sky":
       if (
         stream.sceneData?.className === "Sky" &&

@@ -1,12 +1,23 @@
-import { mkdtemp, mkdir, writeFile, rm } from "node:fs/promises";
+import { copyFile, mkdtemp, mkdir, writeFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { Group, Mesh } from "three";
-import { getActualResourceKey, getWinningSourcePath } from "../manifest";
-import { shapeResourcePath } from "../resourcePaths";
+import { Box3, Group, Mesh, Vector3 } from "three";
+import {
+  getActualResourceKey,
+  getAssetCompanionPath,
+  getWinningSourcePath,
+} from "../manifest";
+import { ASSET_BASE_DIR, shapeResourcePath } from "../resourcePaths";
 import { createDIFTestBuffer } from "../dif/difTestFixtures";
 import { createDTSTestBuffer } from "../dts/dtsTestFixtures";
 import { DTSLoader } from "../dts/dtsLoader";
+import { bindBakedShapeCollision } from "../dts/dtsBakedCollision";
+import {
+  getDTSCollisionMeshes,
+  getShapeCollisionMeshes,
+  type ShapeCollisionMesh,
+} from "../dts/dtsCollision";
+import { loadBakedShapeCollision, loadDtsScene } from "../dts/nodeDts";
 import {
   interiorPlacement,
   streamEntityPlacement,
@@ -22,6 +33,7 @@ import { describe, expect, it } from "vitest";
 import { HeadlessWorld, type WorldEntity } from "./headlessWorld";
 import {
   getColliderDump,
+  playerTrianglesInBox,
   pointObstructed,
   registerInteriorCollider,
   registerStaticShapeCollider,
@@ -219,6 +231,103 @@ describe("HeadlessWorld native DTS collision", () => {
     },
   );
 });
+
+it.each([
+  ["borg1.dts", 0, 0],
+  ["borg5.dts", 0, 0],
+  ["borg16.dts", 8, 68],
+  ["borg18.dts", 8, 72],
+  ["borg19.dts", 8, 90],
+])(
+  "registers the same placed %s hulls and player triangles from only its GLB",
+  async (name, meshes, triangles) => {
+    const root = await mkdtemp(path.join(tmpdir(), "baked-tree-collision-"));
+    try {
+      const source = getWinningSourcePath(
+        getActualResourceKey(shapeResourcePath(name)),
+      );
+      const companion = getAssetCompanionPath(source, ".glb")!;
+      const nativeRoot = path.join(root, "native");
+      const modernRoot = path.join(root, "modern");
+      for (const [assetRoot, asset] of [
+        [nativeRoot, source],
+        [modernRoot, companion],
+      ]) {
+        const destination = path.join(assetRoot, asset);
+        await mkdir(path.dirname(destination), { recursive: true });
+        await copyFile(path.join(ASSET_BASE_DIR, asset), destination);
+      }
+      const [dts, baked] = await Promise.all([
+        loadDtsScene(path.join(nativeRoot, source)),
+        loadBakedShapeCollision(path.join(modernRoot, companion)),
+      ]);
+      const localShape = new Group();
+      expect(baked).toBeDefined();
+      bindBakedShapeCollision(localShape, baked!);
+      const hullData = (mesh: ShapeCollisionMesh) => {
+        const visible = mesh.updateForCollision();
+        const position = mesh.geometry.getAttribute("position");
+        return {
+          visible,
+          // Signed zero is the same coordinate; JSON represents it as zero.
+          matrix: mesh.matrixWorld.elements.map((n) => (n === 0 ? 0 : n)),
+          positions: Array.from(position.array, (n) => (n === 0 ? 0 : n)),
+          indices: mesh.geometry.index
+            ? Array.from(mesh.geometry.index.array)
+            : Array.from({ length: position.count }, (_, i) => i),
+        };
+      };
+      for (const type of ["TSStatic", "ShapeBase"] as const)
+        for (const query of ["collision", "ray"] as const)
+          expect(
+            getShapeCollisionMeshes(localShape, type, query).map(hullData),
+          ).toEqual(getDTSCollisionMeshes(dts, type, query).map(hullData));
+
+      const entity: WorldEntity = {
+        id: "tree",
+        ghostIndex: 5,
+        className: "TSStatic",
+        sceneData: { shapeName: name },
+        position: [1, 2, 3],
+        rotation: [0, 0, Math.SQRT1_2, Math.SQRT1_2],
+        scale: [0.5, 2, 3],
+      };
+      const snapshot = async (assetRoot: string) => {
+        const world = new HeadlessWorld({ assetRoot });
+        await world.sync([entity]);
+        expect(world.stats()).toMatchObject({
+          failedAssets: 0,
+          meshes,
+          triangles,
+        });
+        return world.run(() => {
+          const bounds = new Box3(
+            new Vector3(-1000, -1000, -1000),
+            new Vector3(1000, 1000, 1000),
+          );
+          const positions: number[] = [];
+          playerTrianglesInBox(bounds, positions);
+          expect(positions).toHaveLength(triangles * 9);
+          return { dump: getColliderDump(), positions };
+        });
+      };
+      const native = await snapshot(nativeRoot);
+      const near = (values: number[]) =>
+        values.map((value) => expect.closeTo(value, 12));
+      expect(await snapshot(modernRoot)).toEqual({
+        dump: native.dump.map((hull) => ({
+          ...hull,
+          matrixWorld: near(hull.matrixWorld),
+          worldBoxMin: near(hull.worldBoxMin),
+          worldBoxMax: near(hull.worldBoxMax),
+        })),
+        positions: near(native.positions),
+      });
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
+  },
+);
 
 describe("HeadlessWorld native DIF", () => {
   it("loads a DIF without a GLB and applies the same placement as the browser", async () => {

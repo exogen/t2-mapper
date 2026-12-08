@@ -16,6 +16,7 @@ import { createFlareView } from "./flare";
 import { createExplosionView } from "./explosion";
 import { createShapeProjectileView } from "./shape";
 import { resolveEmapFromDatablock } from "../engine/resolveEmap";
+import type { GameEngine } from "../engine/gameEngine";
 import { streamPlaybackStore } from "../state/streamPlaybackStore";
 
 /** Resources belong to the manager; recycled views only own their mutable state. */
@@ -28,17 +29,20 @@ export class ProjectileAssets {
   animationEnabled: () => boolean;
   private readonly viewportHeight: () => number;
   private readonly findEntity: ProjectileEntityLookup;
+  private readonly engine?: GameEngine;
   constructor(
     anisotropy: number,
     animationEnabled: () => boolean,
     viewportHeight: () => number = () => 0,
     findEntity: ProjectileEntityLookup = () => undefined,
     manager = DefaultLoadingManager,
+    engine?: GameEngine,
   ) {
     this.anisotropy = anisotropy;
     this.animationEnabled = animationEnabled;
     this.viewportHeight = viewportHeight;
     this.findEntity = findEntity;
+    this.engine = engine;
     this.loader = new ShapeLoader(manager);
     this.assets = getSceneAssets(manager);
   }
@@ -198,6 +202,7 @@ export class ProjectileAssets {
                 ? { model: casing, shapeName: casingName }
                 : undefined,
               this.assets,
+              this.engine,
             ),
           casingName,
         );

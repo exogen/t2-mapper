@@ -100,6 +100,28 @@ describe("skyFromGhost", () => {
 });
 
 describe("sunFromGhost", () => {
+  it("uses the retail flare field order in recordings and live updates", () => {
+    const sun = sunFromGhost(2, {
+      extraLightProps: [0.3, 0.2, 10, 500, 0.2, 0.35, 0.4, 0.8],
+    });
+    expect(sun.flare).toEqual({
+      scale: 0.3,
+      intensity: 0.2,
+      frontSize: 10,
+      backSize: 500,
+      color: { r: 0.2, g: 0.35, b: 0.4, a: 0.8 },
+    });
+    const next = sunFromGhost(2, { textures: ["new.png"] }, sun);
+    expect(next.flare).toBe(sun.flare);
+    expect(next.direction).toBe(sun.direction);
+    expect(
+      sunFromGhost(2, { color: { r: 0.5, g: 0.4, b: 1, a: 1 } }, next).textures,
+    ).toEqual(["new.png"]);
+    expect(sunFromGhost(2, { extraLightProps: [0] }).flare).toEqual(
+      sunFromGhost(2, {}).flare,
+    );
+  });
+
   it("extracts direction and colors", () => {
     const result = sunFromGhost(2, {
       direction: { x: 0.57735, y: 0.57735, z: -0.57735 },

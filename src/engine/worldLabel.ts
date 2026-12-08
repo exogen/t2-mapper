@@ -1,7 +1,8 @@
 import { Object3D, Vector3, type Camera } from "three";
 import { commandCircuitStore } from "../state/commandCircuitStore";
 import { cameraTourStore } from "../state/cameraTourStore";
-import { selectDebugMode, settingsStore } from "../state/settingsStore";
+import { selectDebugMode } from "../graphicsSettings";
+import { settingsStore } from "../state/settingsStore";
 import { makeTextLabel, type CanvasLabel } from "./canvasLabel";
 import {
   isBehindCamera,

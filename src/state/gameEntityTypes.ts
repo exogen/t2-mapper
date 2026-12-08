@@ -112,6 +112,8 @@ interface SunEntity extends EntityBase {
 export interface WaterBlockEntity extends EntityBase {
   renderType: "WaterBlock";
   waterData: SceneWaterBlock;
+  /** Opt-in art direction for a block with floating vegetation. */
+  modernSurface?: "algaeMats";
 }
 
 interface MissionAreaEntity extends EntityBase {

@@ -316,14 +316,20 @@ it("preserves older HUD settings without a chat style", () => {
 it("retains only active graphics effects and their strengths through trimming", () => {
   const graphicsEffects = {
     intensity: { bloom: 0.6, grain: 0, unknown: 0.9 },
+    toneMapping: "neutral",
+    adjustments: { exposure: -0.4, gamma: 1, shadowGreen: -0.3 },
     grade: { name: "Fuji Velvia 50", intensity: 0.4 },
   };
   const normalized = readClipTake({ ...take(), graphicsEffects });
   expect(trimClipTake(normalized, 100, 900).graphicsEffects).toEqual({
     intensity: { bloom: 0.6 },
+    toneMapping: "neutral",
+    adjustments: { exposure: -0.4, shadowGreen: -0.3 },
     grade: { name: "Fuji Velvia 50", intensity: 0.4 },
   });
   graphicsEffects.intensity.bloom = 0;
+  graphicsEffects.adjustments.exposure = 0;
+  expect(normalized.graphicsEffects?.adjustments?.exposure).toBe(-0.4);
   graphicsEffects.grade.intensity = 0;
   expect(normalized.graphicsEffects?.intensity.bloom).toBe(0.6);
   expect(normalized.graphicsEffects?.grade?.intensity).toBe(0.4);
@@ -342,6 +348,10 @@ it.each([
   null,
   {},
   { intensity: [] },
+  { intensity: {}, adjustments: { gamma: 0 } },
+  { intensity: {}, adjustments: { exposure: Infinity } },
+  { intensity: {}, adjustments: [] },
+  { intensity: {}, toneMapping: "constructor" },
   { intensity: { bloom: NaN } },
   { intensity: { grain: -0.1 } },
   { intensity: { tiltShift: "0.5" } },

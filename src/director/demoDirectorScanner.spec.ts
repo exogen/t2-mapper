@@ -4,7 +4,7 @@ import { DirectorTrackers } from "./directorTrackers";
 import type { DirectorFactRecord } from "./factJournal";
 import type { StreamSnapshot } from "../stream/types";
 import type { DirectorStateFrame } from "./observationContract";
-import { DirectorObservationReplay } from "./liveObservation";
+import { DirectorObservationReplay } from "../../scripts/lib/liveObservation";
 
 function snapshot(timeSec: number): StreamSnapshot {
   return {

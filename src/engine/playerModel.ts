@@ -52,7 +52,8 @@ import {
 } from "../state/engineStore";
 import { gameEntityStore } from "../state/gameEntityStore";
 import { streamClock } from "../state/streamPlaybackStore";
-import { selectDebugMode, settingsStore } from "../state/settingsStore";
+import { selectDebugMode } from "../graphicsSettings";
+import { settingsStore } from "../state/settingsStore";
 import type { PlayerEntity } from "../state/gameEntityTypes";
 import { createShapeLightState, updateShapeLighting } from "../shapeLighting";
 import { findOwnNode } from "../sceneNodes";
@@ -70,6 +71,7 @@ import { createShadowCaster } from "./shadowCasters";
 import { createDeferredPose } from "./deferredPose";
 import { registerEyeNode } from "./eyePositions";
 import { showShapeDebugBounds } from "./shapeModel";
+import { bindShapeCompanionMaterials } from "./staticMaterials";
 import { combineCleanups, type Cleanup } from "./storeReaction";
 import { FramePriority } from "./framePriority";
 import type { PlayerSkinSelection } from "./playerSkins";
@@ -485,6 +487,7 @@ export function createPlayerModel(
   const soundSlots = createEntitySoundSlots(readEntity, clonedScene);
   cleanups.push(soundSlots.dispose);
   const lightState = createShapeLightState(clonedScene, undefined);
+  cleanups.push(bindShapeCompanionMaterials(engine, clonedScene));
   const shadowCaster = createShadowCaster(clonedScene, shapeName, readEntity);
   cleanups.push(shadowCaster.dispose);
   cleanups.push(

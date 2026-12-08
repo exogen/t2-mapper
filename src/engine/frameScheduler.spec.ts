@@ -85,3 +85,19 @@ it("starts a callback added during a stage with its next run", () => {
   scheduler.runAll(frame);
   expect(order).toEqual(["first", "first", "added"]);
 });
+
+it("defers a replacement after the last callback unsubscribes during its stage", () => {
+  const scheduler = new FrameScheduler();
+  const order: string[] = [];
+  const remove = scheduler.add(FramePriority.PostCamera, () => {
+    order.push("original");
+    remove();
+    scheduler.add(FramePriority.PostCamera, () => order.push("replacement"));
+  });
+
+  scheduler.runAll(frame);
+  expect(order).toEqual(["original"]);
+  remove();
+  scheduler.runAll(frame);
+  expect(order).toEqual(["original", "replacement"]);
+});

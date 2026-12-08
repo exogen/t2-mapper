@@ -2,8 +2,13 @@ import { expect, it, vi } from "vitest";
 import { collisionState } from "../collision/collisionContext";
 import { castWorldRay } from "../collision/worldCollision";
 import { buildDTS } from "../dts/dtsBuilder";
-import { createDTSCollisionTestShape } from "../dts/dtsTestFixtures";
-import { DTSPrimitiveFlags } from "../dts/dtsTypes";
+import {
+  createDTSCollisionTestShape,
+  createDTSTestShape,
+} from "../dts/dtsTestFixtures";
+import { DTSMaterialFlags, DTSPrimitiveFlags } from "../dts/dtsTypes";
+import { FramePriority } from "./framePriority";
+import type { FrameContext } from "./frameScheduler";
 import { GameEngine } from "./gameEngine";
 import { createShapeModel } from "./shapeModel";
 
@@ -44,4 +49,39 @@ it("registers collision only when the shape is a world object", () => {
   }
   expect(cast()).toBeNull();
   expect(world.playerShapes.size).toBe(0);
+});
+
+it("only ticks unanimated shapes if their authored IFLs need a clock", () => {
+  const engine = new GameEngine();
+  const shape = (data: ReturnType<typeof createDTSTestShape>) =>
+    createShapeModel(engine, {
+      model: buildDTS(data),
+      shapeName: "clock-test",
+      type: "TSStatic",
+      anisotropy: 1,
+    });
+  const data = createDTSTestShape();
+  data.materials[0].flags = DTSMaterialFlags.IflMaterial;
+  data.iflMaterials = [
+    {
+      nameIndex: data.names.push("test.ifl") - 1,
+      materialSlot: 0,
+      firstFrame: 0,
+      firstFrameOffTimeIndex: 0,
+      numFrames: 3,
+    },
+  ];
+  const still = shape(createDTSTestShape());
+  const withIFL = shape(data);
+  try {
+    expect(withIFL.scene.imageAnimations).toHaveLength(0);
+    engine.scheduler.run(FramePriority.ShapeAnimation, {
+      delta: 0.05,
+    } as FrameContext);
+    expect(still.scene.time).toBeNull();
+    expect(withIFL.scene.time).toBe(0.05);
+  } finally {
+    still.dispose();
+    withIFL.dispose();
+  }
 });

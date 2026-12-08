@@ -1,6 +1,6 @@
 import { Data3DTexture } from "three";
 import { registerMetricSource } from "../diagnostics/resourceMetricRegistry";
-import type { ColorGradePreset } from "../graphicsEffects";
+import type { ColorGradePreset } from "../graphicsSettings";
 import { performanceTuning } from "../performanceTuning";
 
 type LutSettings = Pick<

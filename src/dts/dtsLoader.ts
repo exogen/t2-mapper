@@ -51,7 +51,7 @@ export class DTSLoader extends Loader<DTSModel> {
     onProgress?: Parameters<FileLoader["load"]>[2],
     onError?: (error: unknown) => void,
   ): void {
-    void this.loadShapeData(url, onProgress).then(async (data) => {
+    void this.dataForModel(url, onProgress).then(async (data) => {
       try {
         this.signal?.throwIfAborted();
         const textureLoader = new TextureLoader(this.manager).setCrossOrigin(
@@ -68,7 +68,7 @@ export class DTSLoader extends Loader<DTSModel> {
                     url.slice(0, url.lastIndexOf("/") + 1)) +
                     (/\.[a-z0-9]+$/i.test(name) ? name : `${name}.png`),
                 ));
-        const model = this.buildModel(data, texture);
+        const model = this.buildModel(data, texture, url);
         await loadDTSImageLists(
           model,
           this.imageListResolver ??
@@ -87,6 +87,13 @@ export class DTSLoader extends Loader<DTSModel> {
         if (!this.signal?.aborted) this.manager.itemError(url);
       }
     }, onError ?? console.error);
+  }
+
+  protected dataForModel(
+    url: string,
+    progress?: Parameters<FileLoader["load"]>[2],
+  ) {
+    return this.loadShapeData(url, progress);
   }
 
   /** Authored shape and sequences without textures or a view hierarchy. */
@@ -155,9 +162,10 @@ export class DTSLoader extends Loader<DTSModel> {
     );
   }
 
-  private buildModel(
+  protected buildModel(
     data: DTSShapeData,
     texture: DTSLoader["textureResolver"],
+    _url?: string,
   ): DTSModel {
     return buildDTS(data, {
       texture: texture

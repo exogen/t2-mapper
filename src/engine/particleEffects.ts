@@ -15,7 +15,6 @@ import {
   CanvasTexture,
   DynamicDrawUsage,
   Group,
-  InstancedBufferAttribute,
   Object3D,
   Mesh,
   MeshBasicMaterial,
@@ -61,7 +60,8 @@ import type {
   StreamingPlayback,
 } from "../stream/types";
 import { createLogger } from "../logger";
-import { selectDebugMode, settingsStore } from "../state/settingsStore";
+import { selectDebugMode } from "../graphicsSettings";
+import { settingsStore } from "../state/settingsStore";
 import { getAudioGraph } from "./audioGraph";
 import { resolveAudioProfile, playOneShotSound } from "./soundEffects";
 import { createProjectileAudio } from "./projectileAudio";
@@ -548,18 +548,6 @@ function disposeEmitter(entry: ActiveEmitter): void {
   entry.material.dispose();
 }
 
-function particleGeometryArrayBytes(
-  geometry: ParticleBuffers["geometry"],
-): number {
-  // The quad corners and indices are shared by all emitters.
-  let bytes = 0;
-  for (const attribute of Object.values(geometry.attributes)) {
-    if (attribute instanceof InstancedBufferAttribute)
-      bytes += attribute.array.byteLength;
-  }
-  return bytes;
-}
-
 /** Check if a ShaderMaterial compiled successfully. Must call after first render. */
 function checkShaderCompilation(
   renderer: import("three").WebGLRenderer,
@@ -668,7 +656,8 @@ function createStreamEmitter(
     emitter,
     mesh,
     geometry,
-    geometryArrayBytes: particleGeometryArrayBytes(geometry),
+    // All instance attributes share this allocation. The static quad is shared.
+    geometryArrayBytes: geometry.getAttribute("position").array.byteLength,
     material,
     targetTexture: texture,
     origin,

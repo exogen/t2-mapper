@@ -23,6 +23,9 @@ import {
 } from "../shapeLighting";
 import { SHAPE_MODEL_ROTATION_Y } from "../world/placement";
 import { applyFadeAndCloak, advanceCloakUV } from "../engine/shapeFadeCloak";
+import { bindShapeCompanionMaterials } from "../engine/staticMaterials";
+import { combineCleanups } from "../engine/storeReaction";
+import type { GameEngine } from "../engine/gameEngine";
 import { projectileLight } from "./light";
 import type { ProjectileView } from "./types";
 
@@ -43,6 +46,7 @@ export function createShapeProjectileView(
   animationEnabled: () => boolean,
   casing?: { model: DTSModel; shapeName: string },
   assets?: SceneAssets,
+  engine?: GameEngine,
 ): ProjectileView<ShapeEntity> {
   const root = new Group(),
     rotation = new Group();
@@ -111,6 +115,13 @@ export function createShapeProjectileView(
         }
       : undefined,
   );
+  let stopCompanions: (() => void) | undefined;
+  const release = () => {
+    stopCompanions?.();
+    stopCompanions = undefined;
+    light.release();
+    mixer.stopAllAction();
+  };
   return {
     root,
     reset(entity) {
@@ -127,13 +138,15 @@ export function createShapeProjectileView(
       light.acquire();
       resetLighting(lighting);
       if (casingLighting) resetLighting(casingLighting);
+      if (engine && !stopCompanions)
+        stopCompanions = combineCleanups(
+          bindShapeCompanionMaterials(engine, scene),
+          casingScene && bindShapeCompanionMaterials(engine, casingScene),
+        );
     },
-    release() {
-      light.release();
-      mixer.stopAllAction();
-    },
+    release,
     dispose() {
-      light.release();
+      release();
       mixer.uncacheRoot(scene);
       disposeClonedScene(scene);
       if (casingScene) disposeClonedScene(casingScene);

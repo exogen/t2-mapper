@@ -16,7 +16,7 @@ import { loadInteriorDependencies } from "./assets/interiorAssets";
 import { loadTerrainAsset } from "./engine/terrainCache";
 import { DefaultLoadingManager, type LoadingManager } from "three";
 import { sharedSceneAssets, type SceneAssets } from "./assets/sceneAssets";
-import { loadHtmlTexture } from "./assets/htmlTextures";
+import { loadAssetTexture, loadHtmlTexture } from "./assets/htmlTextures";
 import { loadShapeDependencies } from "./engine/shapeCache";
 import { interiorToUrl, textureToUrl, terrainTextureToUrl } from "./loaders";
 import { createLogger } from "./logger";
@@ -97,7 +97,7 @@ async function prefetch(
       const ter = await loadTerrainAsset(asset.name, assets);
       for (const name of ter.textureNames) {
         if (owner !== generation || textures.disposed) return;
-        await loadHtmlTexture(
+        await loadAssetTexture(
           terrainTextureToUrl(name),
           textures,
           "speculative",

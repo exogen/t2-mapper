@@ -40,3 +40,28 @@ export function combineCleanups(...cleanups: Cleanup[]): () => void {
     for (let i = cleanups.length - 1; i >= 0; i--) cleanups[i]?.();
   };
 }
+
+/** Attach a loaded feature while its owner is still active. */
+export function installWhenReady<T>(
+  load: Promise<T>,
+  install: (value: T) => Cleanup,
+  onError: (error: unknown) => void,
+): () => void {
+  let active = true;
+  let cleanup: Cleanup;
+  void load
+    .then((value) => {
+      if (!active) return;
+      const stop = install(value);
+      if (active) cleanup = stop;
+      else stop?.();
+    })
+    .catch((error: unknown) => {
+      if (active) onError(error);
+    });
+  return () => {
+    active = false;
+    cleanup?.();
+    cleanup = undefined;
+  };
+}

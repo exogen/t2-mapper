@@ -2,10 +2,9 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { applyModeFeatureAccess } from "./modeFeatureAccess";
 import type { AppMode } from "./useQueryParams";
 import { cameraTourStore } from "../state/cameraTourStore";
+import { selectDebugMode, selectFogEnabled } from "../graphicsSettings";
 import {
   createSettingsStore,
-  selectDebugMode,
-  selectFogEnabled,
   setPreference,
   type SettingsStore,
 } from "../state/settingsStore";

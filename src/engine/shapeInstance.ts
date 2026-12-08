@@ -1,5 +1,6 @@
 import * as SkeletonUtils from "three/examples/jsm/utils/SkeletonUtils.js";
 import type { DTSModel, DTSShape } from "../dts/dtsModel";
+import { bindBakedShapeCollision } from "../dts/dtsBakedCollision";
 import { disposeClonedScene, processShapeScene } from "../stream/playbackUtils";
 import { freezeModelTransforms } from "./staticMatrices";
 
@@ -21,6 +22,8 @@ export function createShapeInstance({
   dispose(): void;
 } {
   const scene = SkeletonUtils.clone(model.scene) as DTSShape;
+  if (model.bakedCollision)
+    bindBakedShapeCollision(scene, model.bakedCollision);
   processShapeScene(scene, shapeName, materialOptions);
   const stopFreezing = freezeModelTransforms(scene);
   return {

@@ -73,15 +73,18 @@ export function getDTSImageFrame(
   );
 }
 
+export function dtsRequiresZeroBorderMipmaps(flags: number): boolean {
+  return !!(
+    flags & DTSMaterialFlags.MipMapZeroBorder &&
+    !(flags & DTSMaterialFlags.NoMipMap)
+  );
+}
+
 export function configureDTSImageTexture(
   texture: Texture,
   flags: number,
 ): Texture {
-  if (
-    flags & DTSMaterialFlags.MipMapZeroBorder &&
-    !(flags & DTSMaterialFlags.NoMipMap)
-  )
-    installDTSZeroBorderMipmaps(texture);
+  if (dtsRequiresZeroBorderMipmaps(flags)) installDTSZeroBorderMipmaps(texture);
   texture.flipY = false;
   texture.colorSpace = SRGBColorSpace;
   texture.wrapS =

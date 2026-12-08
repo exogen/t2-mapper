@@ -2,7 +2,8 @@ import { generate, type GeneratorOptions } from "./codegen";
 import { parse, type ParseOptions } from "./parser";
 import type { Program } from "./ast";
 import { createRuntime } from "./runtime";
-import { registerEngineStubs } from "./engineMethods";
+import { registerEngineStubs, type EngineStubOptions } from "./engineMethods";
+import type { MissionMountTable } from "./missionMountData";
 import { TorqueObject, TorqueRuntime, TorqueRuntimeOptions } from "./types";
 
 export { parse, type ParseOptions } from "./parser";
@@ -204,12 +205,17 @@ export function runServer(options: RunServerOptions): RunServerResult {
     preloadScripts: [...preloadScripts, ...gameScripts],
   });
 
-  registerEngineStubs(runtime);
+  const engineOptions: EngineStubOptions = {};
+  registerEngineStubs(runtime, engineOptions);
 
   const ready = (async function createServer() {
     try {
-      // Load all required scripts
-      const serverScript = await runtime.loadFromPath("scripts/server.cs");
+      const [serverScript, { default: mounts }] = await Promise.all([
+        runtime.loadFromPath("scripts/server.cs"),
+        // Load precomputed mounts only when running mission scripts.
+        import("../dtsShapeMounts.json"),
+      ]);
+      engineOptions.mountTransforms = mounts as unknown as MissionMountTable;
       signal?.throwIfAborted();
 
       // Also preload the mission file (another dynamic exec path)

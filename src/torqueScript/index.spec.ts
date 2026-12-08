@@ -29,6 +29,56 @@ function createRuntimeOptions(
 }
 
 describe("runServer", () => {
+  it("resolves bundled mounts during startup and from a later timer", async () => {
+    const runtimeOptions = createRuntimeOptions({
+      "scripts/server.cs": `
+        function CreateServer(%mission, %missionType) {
+          exec("missions/TestMap.mis");
+          $startupMount = Pad.getSlotTransform(0);
+          $missionRunning = true;
+        }
+        function queryMount(%name) {
+          PadData.shapeFile = %name;
+          $mount = getWords(Pad.getSlotTransform(0), 0, 2);
+        }
+      `,
+      "missions/TestMap.mis": `
+        datablock StaticShapeData(PadData) { shapeFile = "vehicle_pad.dts"; };
+        new StaticShape(Pad) { dataBlock = PadData; position = "10 20 30"; };
+      `,
+    });
+    const loadScript = vi.fn(runtimeOptions.loadScript!);
+    const { runtime, ready } = runServer({
+      missionName: "TestMap",
+      missionType: "CTF",
+      runtimeOptions: { ...runtimeOptions, loadScript },
+    });
+    try {
+      await ready;
+      const [x, y, z] = String(runtime.$g.get("startupMount"))
+        .split(" ")
+        .map(Number);
+      expect([x, y, z]).toEqual([
+        expect.closeTo(9.92066, 4),
+        expect.closeTo(33.06814, 4),
+        expect.closeTo(33.21005, 4),
+      ]);
+      runtime.$g.set("lateShape", "BASE/Shapes/Vehicle_Pad.DTS");
+      (
+        await runtime.loadFromSource("schedule(1, 0, queryMount, $lateShape);")
+      ).execute();
+      await vi.waitFor(() =>
+        expect(runtime.$g.get("mount")).toBe([x, y, z].join(" ")),
+      );
+      expect(loadScript.mock.calls.map(([path]) => path)).toEqual([
+        "scripts/server.cs",
+        "missions/TestMap.mis",
+      ]);
+    } finally {
+      runtime.destroy();
+    }
+  });
+
   it("resolves when mission is running and notifies missionLoadDone callback", async () => {
     const runtimeOptions = createRuntimeOptions({
       "scripts/server.cs": `

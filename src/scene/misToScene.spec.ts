@@ -198,6 +198,25 @@ describe("skyFromMis", () => {
 });
 
 describe("sunFromMis", () => {
+  it("retains custom flare dimensions, tint, and explicit zero intensity", () => {
+    const sun = sunFromMis(
+      makeObj("Sun", {
+        lensFlareScale: "0.3",
+        lensFlareIntensity: "0",
+        frontFlareSize: "10",
+        backFlareSize: "500",
+        flareColor: "0.2 0.35 0.4 0.8",
+      }),
+    );
+    expect(sun.flare).toEqual({
+      scale: 0.3,
+      intensity: 0,
+      frontSize: 10,
+      backSize: 500,
+      color: { r: 0.2, g: 0.35, b: 0.4, a: 0.8 },
+    });
+  });
+
   it("parses direction and colors", () => {
     const obj = makeObj("Sun", {
       direction: "0.57735 0.57735 -0.57735",

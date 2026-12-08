@@ -1,3 +1,4 @@
+import type { RenderProfile } from "../assets/renderProfiles";
 import {
   Box3,
   Color,
@@ -5,7 +6,9 @@ import {
   InstancedMesh,
   Matrix4,
   Mesh,
+  type MeshStandardMaterial,
   Vector2,
+  Vector4,
   Vector3,
   type Material,
 } from "three";
@@ -18,7 +21,14 @@ import {
 } from "../state/gameEntityStore";
 import type { TerrainBlockEntity } from "../state/gameEntityTypes";
 import { commandCircuitStore } from "../state/commandCircuitStore";
-import { selectDebugMode, settingsStore } from "../state/settingsStore";
+import {
+  isModernFeatureEnabled,
+  isModernRendering,
+  terrainMapViews,
+  selectDebugMode,
+  selectTerrainMapView,
+} from "../graphicsSettings";
+import { settingsStore } from "../state/settingsStore";
 import type { SceneSun, SceneTerrainBlock } from "../scene/types";
 import { torqueToThree } from "../scene/coordinates";
 import {
@@ -27,10 +37,14 @@ import {
   terrainHeightToWorld,
   type TerrainFile,
 } from "../terrain";
-import { createTerrainDetail } from "../terrainMaterial";
-import { packMasksRGB } from "../textureUtils";
+import {
+  createTerrainDetail,
+  type TerrainFixtureLightmapUniforms,
+} from "../terrainMaterial";
+import { packTerrainMasks, transparentTexture } from "../textureUtils";
 import {
   bakeTerrainLightmap,
+  prepareTerrainLightmap,
   type TerrainLightmapBake,
 } from "../terrainLightmap";
 import { createInteriorSunOccluder } from "../terrainInteriorShadow";
@@ -41,6 +55,7 @@ import {
   finishTerrainLightmapBake,
   setTerrainLightmap,
 } from "../shapeLighting";
+import { cloudShadowUniforms } from "../modern/outdoorAtmosphere";
 import { clearFogTerrainRows, setFogTerrainRows } from "../globalFogUniforms";
 import {
   DEFAULT_TERRAIN_SQUARE_SIZE,
@@ -51,7 +66,14 @@ import { invalidateShadows } from "./shadowControl";
 import { freezeStaticMatrices, unfreezeStaticMatrices } from "./staticMatrices";
 import { createDebugBounds, showWhileDebugTourTarget } from "./debugVisuals";
 import { FramePriority } from "./framePriority";
-import { combineCleanups, reaction, type Cleanup } from "./storeReaction";
+import {
+  combineCleanups,
+  installWhenReady,
+  reaction,
+  type Cleanup,
+} from "./storeReaction";
+
+import type { FoliageSources, FoliageGround } from "./foliageGround";
 import { loadTerrainAsset } from "./terrainCache";
 import {
   createTerrainGeometry,
@@ -61,6 +83,7 @@ import {
 import {
   createBlendedTerrainMaterial,
   createTerrainFallbackMaterial,
+  createTerrainDepthMaterial,
   loadTerrainTextures,
   terrainBaseTextureUrls,
   terrainDetailTextureUrls,
@@ -68,6 +91,10 @@ import {
 } from "./terrainTileMaterial";
 import type { EntityView } from "./entityViews";
 import type { GameEngine } from "./gameEngine";
+import {
+  terrainDetailSurfaceSlice,
+  terrainSurfaceSlices,
+} from "../modern/terrainSurfaceLayout";
 
 const log = createLogger("TerrainBlock");
 
@@ -134,6 +161,23 @@ export function createTerrainView(
   const scene = entity.terrainData;
   const terrainFile = scene.terrFileName;
   const squareSize = scene.squareSize || DEFAULT_TERRAIN_SQUARE_SIZE;
+  const settings = settingsStore.getState();
+  const terrainMapView: { value: number } = {
+    value: terrainMapViews[selectTerrainMapView(settings)].id,
+  };
+  const terrainParallaxStrength = { value: settings.terrainParallaxStrength };
+  const terrainMacroNormalTiling = { value: settings.terrainMacroNormalTiling };
+  const terrainMacroNormalStrength = {
+    value: settings.terrainMacroNormalStrength,
+  };
+  const terrainNormalStrength = { value: settings.terrainNormalStrength };
+  const terrainDetailStrength = {
+    value: settingsStore.getState().terrainDetailStrength,
+  };
+  const terrainCrackStrength = {
+    value: settingsStore.getState().terrainCrackStrength,
+  };
+  const terrainDetailFalloff = { value: new Vector4() };
   const detailTextureName = scene.detailTextureName || undefined;
   const detail = detailTextureName
     ? createTerrainDetail(squareSize)
@@ -156,8 +200,7 @@ export function createTerrainView(
   const primaryVisibilityMask = createVisibilityMask(
     scene.emptySquareRuns ?? [],
   );
-  // Visibility mask for pooled tiles - all visible (no empty squares)
-  const pooledVisibilityMask = createVisibilityMask([]);
+  const hasHoles = !!scene.emptySquareRuns?.length;
   // Physical viewport height for the detail texture's fade distance.
   const detailViewportHeight = { value: 0 };
 
@@ -173,6 +216,7 @@ export function createTerrainView(
   // interiors stream in (invalidations are coalesced in the control
   // module) and a new one re-runs the bake.
   let interiorOccluder: SunOccluder | null = null;
+  let lightmapSource: ReturnType<typeof prepareTerrainLightmap> | undefined;
   let bake: TerrainLightmapBake | null = null;
   let bakeDone = false;
   let stopBake: Cleanup;
@@ -183,14 +227,17 @@ export function createTerrainView(
 
   // The ground is lit immediately; hard shadows arrive over the next frames
   // and their edges are then averaged, all against a per-frame budget so a
-  // 1024² bake never stalls the load the way one blocking pass would.
+  // bake never stalls the load the way one blocking pass would.
   const rebake = () => {
-    if (!terrain) return;
+    if (!terrain || isModernRendering(settingsStore.getState())) return;
     stopBake?.();
-    const next = bakeTerrainLightmap(
+    lightmapSource ??= prepareTerrainLightmap(
       terrain.heightMap,
       sunDirection,
       squareSize,
+    );
+    const next = bakeTerrainLightmap(
+      lightmapSource,
       { x: basePosition.x, z: basePosition.z },
       interiorOccluder,
     );
@@ -214,6 +261,7 @@ export function createTerrainView(
         : new Color(0.533, 0.533, 0.533),
     });
     stopBake = () => {
+      bake = null;
       setTerrainLightmap(null);
       // A re-bake (interiors finished loading) builds a new texture; the
       // old one's GPU copy has to be released or it leaks for the session.
@@ -271,9 +319,11 @@ export function createTerrainView(
     const geometry = createTerrainGeometry(blockSize, TERRAIN_SIZE);
     // Displace vertices on CPU and compute smooth normals
     displaceTerrainAndComputeNormals(geometry, loaded.heightMap, squareSize);
-    // Pack alpha masks into RGB textures (3 masks per texture) to reduce
-    // sampler count. 6 layers → 2 RGB textures instead of 6 R textures.
-    const alphaTextures = packMasksRGB(loaded.alphaMaps);
+    const paintMasks = packTerrainMasks(
+      loaded.alphaMaps,
+      TERRAIN_SIZE,
+      hasHoles ? (primaryVisibilityMask.image.data ?? undefined) : undefined,
+    );
 
     // Register terrain height sampler for item physics simulation, and the
     // raw heightfield for projectile ray collision.
@@ -284,6 +334,7 @@ export function createTerrainView(
     const minHeight = terrainHeightToWorld(loaded.minHeight);
     const maxHeight = terrainHeightToWorld(loaded.maxHeight);
     setFogTerrainRows(minHeight, maxHeight);
+    cloudShadowUniforms.cloudShadowTerrainTop.value = maxHeight;
     // The sun's shadow camera is fitted to what casts; the terrain block is
     // the largest caster and sets the frustum on every map.
     setShadowCasterBounds(
@@ -300,6 +351,10 @@ export function createTerrainView(
 
     // Each mesh draws a wireframe until the textures load.
     const fallbackMaterial = createTerrainFallbackMaterial();
+    const terrainDepth = createTerrainDepthMaterial();
+    const holeDepth = scene.emptySquareRuns?.length
+      ? createTerrainDepthMaterial(primaryVisibilityMask)
+      : undefined;
     let pooledMaterial: Material = fallbackMaterial;
     let castsShadow = false;
 
@@ -323,9 +378,8 @@ export function createTerrainView(
     // mask. Only position differs (set via instance matrices).
     const buildPool = () => {
       const mesh = new InstancedMesh(geometry, pooledMaterial, poolSize);
-      // Casts (a hill shadows a building) but never receives: the ground's
-      // own shadowing is baked into the terrain lightmap, which is what
-      // keeps it free of acne and of bias pulling shadows off the slope.
+      mesh.receiveShadow = primary.receiveShadow;
+      if (mesh.receiveShadow) mesh.customDepthMaterial = terrainDepth;
       mesh.castShadow = castsShadow;
       mesh.frustumCulled = false;
       staticRoot.add(mesh);
@@ -347,57 +401,303 @@ export function createTerrainView(
       engine.invalidate();
     };
 
-    rebake();
-
-    const baseUrls = () => terrainBaseTextureUrls(loaded.textureNames);
-    const stopBaseTextures = engine.prepareTextureWithHost(
-      ({ renderer }, signal, textureAssets) =>
-        loadTerrainTextures(baseUrls(), renderer, signal, textureAssets),
-      (textures) => {
-        const debugMode = selectDebugMode(settingsStore.getState());
-        const lightmap = bake!.texture;
-        const primaryBlend = createBlendedTerrainMaterial(textures, {
-          visibilityMask: primaryVisibilityMask,
-          alphaTextures,
-          squareSize,
-          detailViewportHeight,
-          detail: detail?.uniforms,
-          lightmap,
-          debugMode,
-        });
-        const pooledBlend = createBlendedTerrainMaterial(textures, {
-          visibilityMask: pooledVisibilityMask,
-          alphaTextures,
-          squareSize,
-          detailViewportHeight,
-          detail: detail?.uniforms,
-          lightmap,
-          debugMode,
-        });
-        blendedMaterials = [primaryBlend, pooledBlend];
-        primary.material = primaryBlend.material;
-        pooledMaterial = pooledBlend.material;
-        castsShadow = primary.castShadow = true;
-        if (pooledMesh) {
-          pooledMesh.material = pooledMaterial;
-          pooledMesh.castShadow = true;
+    let fixtureLightmap: TerrainFixtureLightmapUniforms | undefined;
+    const stopLighting = reaction(
+      settingsStore,
+      isModernRendering,
+      (modern) => {
+        if (modern) {
+          const uniforms = {
+            terrainFixtureMap: { value: transparentTexture },
+            terrainFixtureBounds: { value: new Vector4() },
+            terrainFixtureGain: { value: 0 },
+          };
+          fixtureLightmap = uniforms;
+          const stop = installWhenReady(
+            import("../modern/terrainFixtureLightmap"),
+            ({ bindTerrainFixtureLightmap }) =>
+              bindTerrainFixtureLightmap(
+                engine,
+                { minX: basePosition.x, minZ: basePosition.z, size: blockSize },
+                uniforms,
+              ),
+            (error) =>
+              log.warn("Could not install terrain fixture lighting: %o", error),
+          );
+          return () => {
+            stop();
+            fixtureLightmap = undefined;
+          };
         }
-        // Shadow maps are frozen: the newly ready solid terrain now casts.
-        invalidateShadows();
-        engine.invalidate();
+        interiorOccluder = createOccluder();
+        rebake();
         return () => {
-          for (const { material } of blendedMaterials) material.dispose();
-          blendedMaterials = [];
-          primary.material = fallbackMaterial;
-          pooledMaterial = fallbackMaterial;
-          castsShadow = primary.castShadow = false;
-          if (pooledMesh) {
-            pooledMesh.material = fallbackMaterial;
-            pooledMesh.castShadow = false;
-          }
-          invalidateShadows();
+          stopBake?.();
+          stopBake = undefined;
+          interiorOccluder = null;
+          lightmapSource = undefined;
         };
       },
+    );
+
+    const baseUrls = () => terrainBaseTextureUrls(loaded.textureNames);
+    const detailUrls = () =>
+      detailTextureName ? terrainDetailTextureUrls(detailTextureName) : [];
+    const stopBaseTextures = engine.prepareTextureWithHost(
+      async ({ renderer }, signal, textureAssets) => {
+        const urls = baseUrls();
+        const textures = await loadTerrainTextures(
+          urls,
+          renderer,
+          signal,
+          textureAssets,
+        );
+        return { textures, urls };
+      },
+      ({ textures, urls }, { renderer }) =>
+        reaction(settingsStore, isModernRendering, (modern) => {
+          const debugMode = selectDebugMode(settingsStore.getState());
+          const lightmap = modern ? null : bake!.texture;
+          const blend = (isPrimary: boolean) =>
+            createBlendedTerrainMaterial(textures, {
+              hasHoles: isPrimary && hasHoles,
+              paintMasks,
+              squareSize,
+              detailViewportHeight,
+              terrainMapView,
+              terrainParallaxStrength,
+              terrainNormalStrength,
+              terrainMacroNormalStrength,
+              terrainMacroNormalTiling,
+              terrainDetailStrength,
+              terrainCrackStrength,
+              terrainDetailFalloff,
+              detail: detail?.uniforms,
+              lightmap,
+              fixtureLightmap: isPrimary ? fixtureLightmap : undefined,
+              debugMode,
+            });
+          const primaryBlend = blend(true);
+          const pooledBlend = blend(false);
+          blendedMaterials = [primaryBlend, pooledBlend];
+          const installEnhancements = (
+            profiles: (RenderProfile | undefined)[],
+            detailProfile: RenderProfile | undefined,
+            sky: typeof import("../modern/outdoorSky"),
+            maps: typeof import("../modern/terrainSurfaceMaps"),
+            {
+              createFoliageGround,
+              terrainGroundSamplers,
+            }: typeof import("./foliageGround"),
+          ) => {
+            primaryBlend.setReliefShader(maps.reliefShader);
+            pooledBlend.setReliefShader(maps.reliefShader);
+            const stockSlices = terrainSurfaceSlices(profiles);
+            const groundSources: FoliageSources = {
+              normalStrength: terrainNormalStrength,
+              textures,
+              stockSlices,
+              grassHeights: profiles.map((p) => p?.grassHeight),
+              renderer,
+              normals: geometry.attributes.normal,
+              detail: detail?.uniforms,
+              surfaces: null,
+            };
+            let sampler: FoliageGround | undefined;
+            const ground = () =>
+              (sampler ??= createFoliageGround(
+                loaded,
+                squareSize,
+                true,
+                groundSources,
+              ));
+            terrainGroundSamplers.set(engine, ground);
+            const stopGrass = reaction(
+              settingsStore,
+              (s) => isModernFeatureEnabled(s, "terrainGrass"),
+              (enabled) => {
+                if (!enabled) return;
+                const assets = engine.sceneAssets;
+                return installWhenReady(
+                  import("../modern/terrainGrass"),
+                  ({ installTerrainGrass }) => {
+                    if (assets.disposed) return;
+                    return installTerrainGrass(
+                      engine,
+                      root,
+                      loaded,
+                      squareSize,
+                      true,
+                      groundSources,
+                      ground(),
+                    );
+                  },
+                  (error) => {
+                    if (!assets.disposed)
+                      log.warn("Unable to install terrain grass: %o", error);
+                  },
+                );
+              },
+            );
+            const stopSurfaces = maps.bindTerrainSurfaceMaps(
+              engine,
+              urls,
+              stockSlices,
+              paintMasks,
+              stockSlices.some((slice) => slice >= 0) ||
+                terrainDetailSurfaceSlice(detailProfile) >= 0,
+              true,
+              (maps) => {
+                groundSources.surfaces = maps?.stock ? maps : null;
+                primaryBlend.setSurfaceMaps(maps);
+                pooledBlend.setSurfaceMaps(maps);
+                engine.invalidate();
+              },
+            );
+            const stopMacro = reaction(
+              settingsStore,
+              (s) => s.terrainMacroNormalStrength > 0,
+              (enabled) =>
+                enabled
+                  ? maps.bindTerrainMacroNormal(engine, (map) => {
+                      primaryBlend.setMacroNormalMap(map);
+                      pooledBlend.setMacroNormalMap(map);
+                      engine.invalidate();
+                    })
+                  : undefined,
+            );
+            const releaseSky = sky.bindTerrainSky(
+              engine,
+              blendedMaterials.map(
+                ({ material }) => material as MeshStandardMaterial,
+              ),
+            );
+            return combineCleanups(
+              stopGrass,
+              stopSurfaces,
+              stopMacro,
+              releaseSky,
+              () => {
+                if (terrainGroundSamplers.get(engine) === ground)
+                  terrainGroundSamplers.delete(engine);
+              },
+            );
+          };
+          const assets = engine.sceneAssets;
+          const stopEnhancements = modern
+            ? installWhenReady(
+                Promise.all([
+                  import("../modern/outdoorSky"),
+                  import("../modern/terrainSurfaceMaps"),
+                  import("./foliageGround"),
+                  import("../assets/renderProfiles").then(
+                    ({ loadRenderProfile }) =>
+                      Promise.all(
+                        [...urls, ...detailUrls()].map((url) =>
+                          loadRenderProfile(url, assets),
+                        ),
+                      ),
+                  ),
+                ]),
+                ([sky, maps, ground, profiles]) =>
+                  installEnhancements(
+                    profiles.slice(0, urls.length),
+                    profiles[urls.length],
+                    sky,
+                    maps,
+                    ground,
+                  ),
+                (error) =>
+                  log.warn("Could not install terrain enhancements: %o", error),
+              )
+            : undefined;
+          primary.material = primaryBlend.material;
+          primary.receiveShadow = modern;
+          const stopContact = modern
+            ? installWhenReady(
+                import("./terrainContactCapture"),
+                ({ createTerrainContactCapture, terrainContactCaptures }) => {
+                  const appearance = {
+                    capture: createTerrainContactCapture(
+                      primary,
+                      minHeight,
+                      maxHeight,
+                      { size: blockSize, material: pooledBlend.material },
+                    ),
+                    revision: () => {
+                      const settings = settingsStore.getState();
+                      return [
+                        primaryBlend.material.version,
+                        pooledBlend.material.version,
+                        detail?.uniforms.detailTexture.value?.id,
+                        fixtureLightmap?.terrainFixtureMap.value.id,
+                        fixtureLightmap?.terrainFixtureGain.value,
+                        settings.sunStrength,
+                        settings.skyStrength,
+                        settings.cloudShadowStrength,
+                        settings.shadowsEnabled,
+                        settings.terrainMacroNormalStrength,
+                        settings.terrainMacroNormalTiling,
+                        settings.terrainNormalStrength,
+                        settings.terrainDetailStrength,
+                        settings.terrainCrackStrength,
+                        sun?.direction,
+                        sun?.color.r,
+                        sun?.color.g,
+                        sun?.color.b,
+                        sun?.ambient.r,
+                        sun?.ambient.g,
+                        sun?.ambient.b,
+                      ].join(",");
+                    },
+                  };
+                  terrainContactCaptures.set(engine, appearance);
+                  engine.invalidate();
+                  return () => {
+                    if (terrainContactCaptures.get(engine) === appearance)
+                      terrainContactCaptures.delete(engine);
+                  };
+                },
+                (error) =>
+                  log.warn(
+                    "Could not install terrain contact capture: %o",
+                    error,
+                  ),
+              )
+            : undefined;
+          primary.customDepthMaterial = modern
+            ? (holeDepth ?? terrainDepth)
+            : undefined;
+          pooledMaterial = pooledBlend.material;
+          castsShadow = primary.castShadow = true;
+          if (pooledMesh) {
+            pooledMesh.material = pooledMaterial;
+            pooledMesh.receiveShadow = modern;
+            pooledMesh.customDepthMaterial = modern ? terrainDepth : undefined;
+            pooledMesh.castShadow = true;
+          }
+          // Shadow maps are frozen: the newly ready solid terrain now casts.
+          invalidateShadows();
+          engine.invalidate();
+          return () => {
+            stopEnhancements?.();
+            stopContact?.();
+            primary.receiveShadow = false;
+            primary.customDepthMaterial = undefined;
+            for (const { material } of blendedMaterials) material.dispose();
+            blendedMaterials = [];
+            primary.material = fallbackMaterial;
+            pooledMaterial = fallbackMaterial;
+            castsShadow = primary.castShadow = false;
+            if (pooledMesh) {
+              pooledMesh.material = fallbackMaterial;
+              pooledMesh.receiveShadow = false;
+              pooledMesh.customDepthMaterial = undefined;
+              pooledMesh.castShadow = false;
+            }
+            invalidateShadows();
+          };
+        }),
       (error: unknown) =>
         log.error("Failed to load textures for %s: %o", terrainFile, error),
       baseUrls,
@@ -406,15 +706,47 @@ export function createTerrainView(
     // installed. The shared uniforms disable the detail pass until it loads.
     let stopDetailTexture: Cleanup;
     if (detail && detailTextureName) {
-      const detailUrls = () => terrainDetailTextureUrls(detailTextureName);
       stopDetailTexture = engine.prepareTextureWithHost(
-        ({ renderer }, signal, textureAssets) =>
-          loadTerrainTextures(detailUrls(), renderer, signal, textureAssets),
-        ([texture]) => {
+        async ({ renderer }, signal, textureAssets) => {
+          const urls = detailUrls();
+          const [texture] = await loadTerrainTextures(
+            urls,
+            renderer,
+            signal,
+            textureAssets,
+          );
+          return { texture, url: urls[0] };
+        },
+        ({ texture, url }) => {
           if (!texture) return;
-          detail.setTexture(texture);
-          engine.invalidate();
-          return () => detail.setTexture(null);
+          return reaction(settingsStore, isModernRendering, (modern) => {
+            detail.setTexture(texture);
+            engine.invalidate();
+            const profile =
+              modern &&
+              url &&
+              import("../assets/renderProfiles").then(({ loadRenderProfile }) =>
+                loadRenderProfile(url, engine.sceneAssets),
+              );
+            const stop = profile
+              ? installWhenReady(
+                  profile,
+                  (value) => {
+                    detail.setTexture(
+                      texture,
+                      terrainDetailSurfaceSlice(value),
+                    );
+                    engine.invalidate();
+                  },
+                  (error) =>
+                    log.warn("Could not install terrain detail: %o", error),
+                )
+              : undefined;
+            return () => {
+              stop?.();
+              detail.setTexture(null);
+            };
+          });
         },
         (error: unknown) =>
           log.warn(
@@ -432,17 +764,20 @@ export function createTerrainView(
       () => {
         setTerrainCollisionData(null);
         clearFogTerrainRows();
+        cloudShadowUniforms.cloudShadowTerrainTop.value = 0;
         setShadowCasterBounds("terrain", null);
         repool = null;
         unfreezeStaticMatrices(staticRoot);
         removePool();
         staticRoot.remove(primary);
         if (castsShadow) invalidateShadows();
+        holeDepth?.dispose();
+        terrainDepth.dispose();
         fallbackMaterial.dispose();
         for (const { material } of blendedMaterials) material.dispose();
         blendedMaterials = [];
         geometry.dispose();
-        for (const texture of alphaTextures) texture.dispose();
+        paintMasks.dispose();
       },
       showWhileDebugTourTarget(staticRoot, entity.id, () => {
         let maxH = 0;
@@ -458,6 +793,72 @@ export function createTerrainView(
         );
         return lines;
       }),
+      stopLighting,
+      reaction(
+        settingsStore,
+        (state) => state.terrainDetailFalloff,
+        ({ stockReach, stockStart, reliefReach, reliefStart }) => {
+          terrainDetailFalloff.value.set(
+            stockReach,
+            stockStart,
+            reliefReach,
+            reliefStart,
+          );
+          engine.invalidate();
+        },
+      ),
+      reaction(
+        settingsStore,
+        (state) => state.terrainDetailStrength,
+        (value) => {
+          terrainDetailStrength.value = value;
+          engine.invalidate();
+        },
+      ),
+      reaction(
+        settingsStore,
+        (state) => state.terrainCrackStrength,
+        (value) => {
+          terrainCrackStrength.value = value;
+          engine.invalidate();
+        },
+      ),
+      reaction(settingsStore, selectTerrainMapView, (view) => {
+        terrainMapView.value = terrainMapViews[view].id;
+        engine.invalidate();
+      }),
+      reaction(
+        settingsStore,
+        (s) => s.terrainParallaxStrength,
+        (value) => {
+          terrainParallaxStrength.value = value;
+          engine.invalidate();
+        },
+      ),
+      reaction(
+        settingsStore,
+        (s) => s.terrainNormalStrength,
+        (value) => {
+          terrainNormalStrength.value = value;
+          engine.invalidate();
+        },
+      ),
+      reaction(
+        settingsStore,
+        (s) => s.terrainMacroNormalStrength,
+        (value) => {
+          terrainMacroNormalStrength.value = value;
+          engine.invalidate();
+        },
+      ),
+      reaction(
+        settingsStore,
+        (s) => s.terrainMacroNormalTiling,
+        (value) => {
+          terrainMacroNormalTiling.value = value;
+          engine.invalidate();
+        },
+      ),
       stopBaseTextures,
       stopDetailTexture,
     );
@@ -484,11 +885,16 @@ export function createTerrainView(
   const stopSystems = combineCleanups(
     reaction(gameEntityStore, selectSunData, (data) => {
       sun = data;
-      sunDirection = sunDirectionOf(data);
-      interiorOccluder = createOccluder();
-      rebake();
+      const direction = sunDirectionOf(data);
+      if (!direction.equals(sunDirection)) lightmapSource = undefined;
+      sunDirection = direction;
+      if (terrain && !isModernRendering(settingsStore.getState())) {
+        interiorOccluder = createOccluder();
+        rebake();
+      }
     }),
     onTerrainLightmapInvalidated(() => {
+      if (!terrain || isModernRendering(settingsStore.getState())) return;
       const next = createOccluder();
       // Rebuilding to the same "nothing can cast" leaves the bake alone.
       if (next === interiorOccluder) return;
@@ -588,7 +994,6 @@ export function createTerrainView(
       bake = null;
       terrain = null;
       primaryVisibilityMask.dispose();
-      pooledVisibilityMask.dispose();
     },
   };
 }

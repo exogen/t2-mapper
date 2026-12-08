@@ -1,3 +1,4 @@
+import { registerMaterialColor } from "./materialMappings";
 import type { BuiltinsContext, TorqueFunction } from "./types";
 import { normalizePath } from "./utils";
 import { parse } from "./parser";
@@ -800,7 +801,13 @@ export function createBuiltins(
     lockmouse(_lock: any): void {},
 
     // Video/Display
-    addmaterialmapping(_from: any, _to: any): void {},
+    addmaterialmapping(material: unknown, ...properties: unknown[]): void {
+      registerMaterialColor(
+        runtime().state.materialColors,
+        toStr(material),
+        properties.map(toStr),
+      );
+    },
     flushtexturecache(): void {},
     getdesktopresolution(): string {
       return "1920 1080 32";

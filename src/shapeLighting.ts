@@ -44,6 +44,8 @@ import {
 } from "./collision/worldCollision";
 import { castTerrainRay, type Vec3 } from "./collision/terrainCollision";
 import { TERRAIN_SIZE } from "./terrain";
+import { isModernRendering } from "./graphicsSettings";
+import { settingsStore } from "./state/settingsStore";
 import { getShapeBounds } from "./stream/shapeBounds";
 import { torqueVecToThree } from "./scene/coordinates";
 
@@ -354,15 +356,40 @@ export interface ShapeLightProbe {
  * previous result standing, as the engine leaves its stored colour; nothing
  * below at all means the sun at full brightness.
  */
-export function probeShapeLighting(center: Vec3, out: ShapeLightProbe): void {
+export function probeShapeLighting(
+  center: Vec3,
+  out: ShapeLightProbe,
+  modern = false,
+): void {
   const [x, y, z] = center;
   const roof = castInteriorRay(center, [x, y, z + SHAPE_LIGHT_PROBE_REACH]);
   if (roof) {
     const floor = castInteriorRay(center, [x, y, z - SHAPE_LIGHT_PROBE_REACH]);
-    if (!floor) return;
-    // Interiors without lighting data light shapes white (FUN_0058fa80).
+    if (!floor) {
+      if (modern) out.mode = 0;
+      return;
+    }
+    const mesh = floor.collider.mesh;
+    const outside =
+      mesh instanceof DIFCollisionMesh
+        ? !!(
+            mesh.collision.interior.surfaces[floor.faceIndex]?.flags &
+            DIFSurfaceFlags.OutsideVisible
+          )
+        : faceOutsideVisible(
+            mesh,
+            faceMaterialIndex(mesh.geometry, floor.faceIndex),
+          );
+    if (modern && outside) {
+      out.mode = 0;
+      return;
+    }
     if (!sampleInteriorLightmap(floor, out.color)) out.color.setRGB(1, 1, 1);
     out.mode = 1;
+    return;
+  }
+  if (modern) {
+    out.mode = 0;
     return;
   }
   const ground = castTerrainRay(center, [x, y, z - SHAPE_LIGHT_PROBE_REACH]);
@@ -411,6 +438,7 @@ export interface ShapeLightState {
   lastInteriors: number;
   lastInteriorLighting: number;
   lastTerrain: number;
+  modernSunlight: boolean;
 }
 
 const _world = new Vector3();
@@ -451,6 +479,7 @@ export function createShapeLightState(
     lastInteriors: -1,
     lastInteriorLighting: -1,
     lastTerrain: -1,
+    modernSunlight: false,
   };
 }
 
@@ -475,9 +504,11 @@ export function updateShapeLighting(
   const moved =
     !state.lastProbe ||
     state.lastProbe.distanceToSquared(_world) > PROBE_MOVE_EPSILON ** 2;
+  const modern = isModernRendering(settingsStore.getState());
   const terrainChanged = terrainLightmapVersion !== state.lastTerrain;
   if (
     moved ||
+    modern !== state.modernSunlight ||
     interiors !== state.lastInteriors ||
     interiorLightingVersion !== state.lastInteriorLighting ||
     terrainChanged
@@ -490,7 +521,8 @@ export function updateShapeLighting(
     _torque[0] = _world.z;
     _torque[1] = _world.x;
     _torque[2] = _world.y;
-    probeShapeLighting(_torque, state.target);
+    probeShapeLighting(_torque, state.target, modern);
+    state.modernSunlight = modern;
     // The finished bake replaces provisional lighting even if the world is paused.
     if (settledTerrain && state.target.mode === 2) state.slewing = false;
     state.lastProbe = (state.lastProbe ?? new Vector3()).copy(_world);

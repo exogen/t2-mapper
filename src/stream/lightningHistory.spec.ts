@@ -1,5 +1,6 @@
 import { expect, it } from "vitest";
 import { LightningHistory } from "./lightningHistory";
+import { LIGHTNING_SCORCH_LIFETIME } from "../weather/lightning";
 import { resolveStreamLightning } from "../weather/data";
 
 it("keeps bounded thunder inputs for seek reconstruction after the bolt is gone", () => {
@@ -27,7 +28,7 @@ it("keeps bounded thunder inputs for seek reconstruction after the bolt is gone"
   expect(history.events).toHaveLength(0);
 });
 
-it("extends the seek window for long authored sound ranges and only keeps silent bolts while visible", () => {
+it("extends the seek window for long authored sound ranges and retains silent strikes through the terrain scorch fade", () => {
   const history = new LightningHistory();
   const config = resolveStreamLightning({}, {}, () => undefined);
   history.add({ stormId: "silent", time: 0, start: [0.5, 0.5], config });
@@ -49,7 +50,12 @@ it("extends the seek window for long authored sound ranges and only keeps silent
       ],
     },
   });
-  history.prune(2);
+  history.prune(LIGHTNING_SCORCH_LIFETIME);
+  expect(history.events.map((event) => event.stormId)).toEqual([
+    "silent",
+    "long-thunder",
+  ]);
+  history.prune(LIGHTNING_SCORCH_LIFETIME + 0.01);
   expect(history.events.map((event) => event.stormId)).toEqual([
     "long-thunder",
   ]);

@@ -2,20 +2,47 @@
  * Generic texture setup utilities.
  */
 import {
+  Data3DTexture,
+  DataArrayTexture,
   DataTexture,
   LinearFilter,
   LinearMipmapLinearFilter,
-  NoColorSpace,
-  RGBAFormat,
+  RedFormat,
   RepeatWrapping,
   SRGBColorSpace,
   Texture,
-  UnsignedByteType,
 } from "three";
+import type { SceneAssets } from "./assets/sceneAssets";
+
+export function isKtx2TextureUrl(url: string): boolean {
+  return /^[^?#]*\.ktx2(?:[?#]|$)/i.test(url);
+}
 
 /** Keep an effect invisible while its authored texture is pending. */
 export const transparentTexture = new DataTexture(new Uint8Array(4), 1, 1);
 transparentTexture.needsUpdate = true;
+
+/** A repeatable, linearly filtered field with one byte per voxel. */
+export function sharedNoiseVolume(assets: SceneAssets): Data3DTexture {
+  const cache = assets.cache<string, Data3DTexture>(sharedNoiseVolume, (t) =>
+    t.dispose(),
+  );
+  const existing = cache.get("noise");
+  if (existing) return existing;
+  const voxels = new Uint8Array(32 ** 3);
+  let seed = 0x41c64e6d;
+  for (let i = 0; i < voxels.length; i++) {
+    seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0;
+    voxels[i] = seed >>> 24;
+  }
+  const texture = new Data3DTexture(voxels, 32, 32, 32);
+  texture.format = RedFormat;
+  texture.minFilter = texture.magFilter = LinearFilter;
+  texture.wrapS = texture.wrapT = texture.wrapR = RepeatWrapping;
+  texture.needsUpdate = true;
+  cache.set("noise", texture);
+  return texture;
+}
 
 /** Recheck the sampler's GPU cache key while preserving the shared pixels'
  * revision. Three uploads new sampler variants and reuses resident ones.
@@ -69,8 +96,11 @@ export function setupTexture<T extends Texture>(
     tex.generateMipmaps = false;
     tex.minFilter = LinearFilter;
   } else {
-    tex.generateMipmaps = true;
-    tex.minFilter = LinearMipmapLinearFilter;
+    tex.generateMipmaps = !("isCompressedTexture" in tex);
+    tex.minFilter =
+      !tex.generateMipmaps && tex.mipmaps?.length === 1
+        ? LinearFilter
+        : LinearMipmapLinearFilter;
   }
   tex.magFilter = LinearFilter;
 
@@ -80,33 +110,28 @@ export function setupTexture<T extends Texture>(
   return tex;
 }
 
-/**
- * Pack single-channel alpha masks into RGB textures (3 masks per texture).
- * Reduces sampler count from N to ceil(N/3). Each mask goes into the R, G,
- * or B channel. All masks must be 256×256.
- */
-export function packMasksRGB(masks: Uint8Array[], size = 256): DataTexture[] {
-  const packed: DataTexture[] = [];
-  for (let i = 0; i < masks.length; i += 3) {
-    const r = masks[i];
-    const g = masks[i + 1];
-    const b = masks[i + 2];
-    const pixels = size * size;
-    const rgba = new Uint8Array(pixels * 4);
+/** Three paint weights per RGBA slice, with primary-tile visibility in the
+ * first alpha channel. All six terrain paints share one fragment sampler. */
+export function packTerrainMasks(
+  masks: readonly Uint8Array[],
+  size: number,
+  visibility?: ArrayLike<number>,
+): DataArrayTexture {
+  const depth = Math.max(1, Math.ceil(masks.length / 3));
+  const pixels = size * size;
+  const rgba = new Uint8Array(depth * pixels * 4);
+  for (let layer = 0; layer < depth; layer++) {
+    const [r, g, b] = masks.slice(layer * 3, layer * 3 + 3);
     for (let j = 0; j < pixels; j++) {
-      rgba[j * 4] = r[j];
-      rgba[j * 4 + 1] = g ? g[j] : 0;
-      rgba[j * 4 + 2] = b ? b[j] : 0;
-      rgba[j * 4 + 3] = 255;
+      const offset = (layer * pixels + j) * 4;
+      rgba[offset] = r?.[j] ?? 0;
+      rgba[offset + 1] = g?.[j] ?? 0;
+      rgba[offset + 2] = b?.[j] ?? 0;
+      rgba[offset + 3] = layer === 0 && visibility ? visibility[j] : 255;
     }
-    const tex = new DataTexture(rgba, size, size, RGBAFormat, UnsignedByteType);
-    tex.colorSpace = NoColorSpace;
-    tex.wrapS = tex.wrapT = RepeatWrapping;
-    tex.generateMipmaps = false;
-    tex.minFilter = LinearFilter;
-    tex.magFilter = LinearFilter;
-    tex.needsUpdate = true;
-    packed.push(tex);
   }
-  return packed;
+  return setupTexture(new DataArrayTexture(rgba, size, size, depth), {
+    noColorSpace: true,
+    disableMipmaps: true,
+  });
 }

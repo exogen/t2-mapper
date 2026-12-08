@@ -2,10 +2,10 @@ import { Box3, Matrix4, Vector3, type Object3D } from "three";
 import { DTSShape } from "../dts/dtsModel";
 import {
   castDTSHullRay,
-  getDTSCollisionMeshes,
+  getShapeCollisionMeshes,
   getDTSHullPlanes,
   updateCollisionWorldMatrix,
-  type DTSCollisionMesh,
+  type ShapeCollisionMesh,
 } from "../dts/dtsCollision";
 import {
   castWorldRay,
@@ -21,7 +21,7 @@ interface ShapeEntry {
   type: string;
   active: () => boolean;
   box: Box3;
-  hulls?: DTSCollisionMesh[];
+  hulls?: ShapeCollisionMesh[];
   weaponPose?: { generation: number; inverse: Matrix4 };
 }
 
@@ -368,7 +368,7 @@ export class RenderShapeRaycast {
     limit: number,
   ): number | undefined {
     entry.shape.catchUpPose?.();
-    entry.hulls ??= getDTSCollisionMeshes(
+    entry.hulls ??= getShapeCollisionMeshes(
       entry.shape,
       entry.type === "TSStatic" ? "TSStatic" : "ShapeBase",
     );

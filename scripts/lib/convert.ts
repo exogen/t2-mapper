@@ -3,7 +3,9 @@
  * them by swapping the extension.
  */
 import { execFile, execFileSync } from "node:child_process";
+import { createHash } from "node:crypto";
 import fs from "node:fs/promises";
+import path from "node:path";
 import { promisify } from "node:util";
 import { derivedPath } from "./assets";
 
@@ -144,6 +146,28 @@ export interface WavConvertOptions {
   onProgress?: (done: number, total: number) => void;
 }
 
+async function readIfExists(file: string): Promise<Buffer | undefined> {
+  try {
+    return await fs.readFile(file);
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+  }
+}
+
+async function withStagedOutput<T>(
+  output: string,
+  write: (staged: string) => Promise<T>,
+): Promise<T> {
+  const folder = await fs.mkdtemp(
+    path.join(path.dirname(output), "._convert-"),
+  );
+  try {
+    return await write(path.join(folder, path.basename(output)));
+  } finally {
+    await fs.rm(folder, { recursive: true, force: true });
+  }
+}
+
 export async function convertWav(
   files: string[],
   {
@@ -152,6 +176,8 @@ export async function convertWav(
     onProgress,
   }: WavConvertOptions = {},
 ): Promise<{ completed: number; failed: string[] }> {
+  if (!Number.isInteger(concurrency) || concurrency < 1)
+    throw new Error("Audio conversion concurrency must be a positive integer.");
   let completed = 0;
   const failed: string[] = [];
 
@@ -161,30 +187,37 @@ export async function convertWav(
     const forcedRate =
       sourceRate === undefined ? undefined : outputSampleRate(sourceRate);
     try {
-      await execFileAsync(FFMPEG_PATH, [
-        "-y",
-        "-i",
-        wavFile,
-        "-c:a",
-        "aac",
-        ...(forcedRate === undefined ? [] : ["-ar", String(forcedRate)]),
-        "-b:a",
-        bitrate,
-        "-movflags",
-        "+faststart",
-        "-vn",
-        m4aFile,
-      ]);
+      await withStagedOutput(m4aFile, async (staged) => {
+        await execFileAsync(FFMPEG_PATH, [
+          "-y",
+          "-i",
+          wavFile,
+          "-c:a",
+          "aac",
+          ...(forcedRate === undefined ? [] : ["-ar", String(forcedRate)]),
+          "-b:a",
+          bitrate,
+          "-movflags",
+          "+faststart",
+          "-vn",
+          staged,
+        ]);
+        const converted = await fs.readFile(staged);
+        if (!converted.length)
+          throw new Error("ffmpeg produced an empty file.");
+        const existing = await readIfExists(m4aFile);
+        if (!existing?.equals(converted)) await fs.rename(staged, m4aFile);
+      });
       completed++;
-    } catch (err: any) {
+    } catch (error) {
       failed.push(wavFile);
-      const stderr: string = err.stderr?.toString().trim() ?? "";
+      const stderr =
+        error && typeof error === "object" && "stderr" in error
+          ? String(error.stderr ?? "")
+          : "";
+      const detail = stderr.trim().split("\n").at(-1) || String(error);
       console.error(`  FAILED: ${wavFile}`);
-      if (stderr) {
-        // Show just the last line of ffmpeg output (the actual error).
-        const lines = stderr.split("\n");
-        console.error(`    ${lines[lines.length - 1]}`);
-      }
+      console.error(`    ${detail}`);
     }
   }
 
@@ -193,4 +226,86 @@ export async function convertWav(
     onProgress?.(Math.min(i + concurrency, files.length), files.length);
   }
   return { completed, failed };
+}
+
+interface AudioBuildState {
+  encoding: string;
+  files: Record<string, { source: string; output: string }>;
+}
+
+function digest(data: string | Buffer): string {
+  return createHash("sha256").update(data).digest("hex");
+}
+
+/** Compare bytes, since Git checkouts can reset both files' timestamps. */
+export async function convertChangedWavs(
+  files: string[],
+  cacheFile: string,
+  options: WavConvertOptions = {},
+): Promise<{ completed: number; failed: string[] }> {
+  const { stdout: version } = await execFileAsync(FFMPEG_PATH, ["-version"]);
+  const recipe = await fs.readFile(new URL(import.meta.url));
+  const encoding = digest(
+    JSON.stringify([
+      version,
+      options.bitrate ?? DEFAULT_BITRATE,
+      digest(recipe),
+    ]),
+  );
+  const contents = await readIfExists(cacheFile);
+  let previous: AudioBuildState | undefined;
+  if (contents) {
+    try {
+      previous = JSON.parse(contents.toString("utf8")) as AudioBuildState;
+    } catch {
+      // An unreadable cache is safe to recreate from the source files.
+    }
+  }
+  const records: AudioBuildState["files"] = Object.create(null);
+  const pending = new Map<string, string>();
+  for (const file of files) {
+    const source = digest(await fs.readFile(file));
+    const record =
+      previous?.encoding === encoding ? previous.files?.[file] : undefined;
+    if (record?.source === source) {
+      const output = await readIfExists(derivedPath(file)!);
+      if (output && digest(output) === record.output) {
+        records[file] = record;
+        continue;
+      }
+    }
+    pending.set(file, source);
+  }
+
+  const result = await convertWav([...pending.keys()], options);
+  const failed = new Set(result.failed);
+  for (const [file, source] of pending) {
+    if (failed.has(file)) continue;
+    if (digest(await fs.readFile(file)) !== source) {
+      console.error(
+        `  FAILED: ${file} changed during conversion; rerun the build.`,
+      );
+      result.failed.push(file);
+      result.completed--;
+      continue;
+    }
+    records[file] = {
+      source,
+      output: digest(await fs.readFile(derivedPath(file)!)),
+    };
+  }
+  const ordered = Object.keys(records)
+    .sort()
+    .map((file) => [file, records[file]]);
+  const updated = Buffer.from(
+    JSON.stringify({ encoding, files: Object.fromEntries(ordered) }) + "\n",
+  );
+  if (!contents?.equals(updated)) {
+    await fs.mkdir(path.dirname(cacheFile), { recursive: true });
+    await withStagedOutput(cacheFile, async (staged) => {
+      await fs.writeFile(staged, updated);
+      await fs.rename(staged, cacheFile);
+    });
+  }
+  return result;
 }

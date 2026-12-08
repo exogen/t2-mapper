@@ -14,6 +14,8 @@ import { debrisParts } from "../particles/debrisAssets";
 import { disposeClonedScene, processShapeScene } from "../stream/playbackUtils";
 import { createShapeLightState, updateShapeLighting } from "../shapeLighting";
 import { applyFadeAndCloak } from "./shapeFadeCloak";
+import { bindShapeCompanionMaterials } from "./staticMaterials";
+import type { GameEngine } from "./gameEngine";
 import { SHAPE_MODEL_ROTATION_Y } from "../world/placement";
 import { ProjectileAssets } from "../projectiles/assets";
 import { ProjectilePool } from "../projectiles/ProjectilePool";
@@ -40,6 +42,7 @@ interface Fragment {
   scene: DTSShape;
   lighting: ReturnType<typeof createShapeLightState>;
   fade: number;
+  stopCompanions?: () => void;
 }
 interface Trail extends ParticleBuffers {
   key: string;
@@ -67,15 +70,18 @@ export class DebrisRenderer {
   private anisotropy: number;
   private invalidate: () => void;
   private animationEnabled: () => boolean;
+  private readonly engine?: GameEngine;
   constructor(
     anisotropy: number,
     animationEnabled: () => boolean,
     invalidate: () => void,
     manager = DefaultLoadingManager,
+    engine?: GameEngine,
   ) {
     this.anisotropy = anisotropy;
     this.animationEnabled = animationEnabled;
     this.invalidate = invalidate;
+    this.engine = engine;
     this.root.name = "debris";
     this.loader = new ShapeLoader(manager);
     this.sceneAssets = getSceneAssets(manager);
@@ -148,6 +154,8 @@ export class DebrisRenderer {
   }
   private releaseFragment(view: Fragment): void {
     view.root.removeFromParent();
+    view.stopCompanions?.();
+    view.stopCompanions = undefined;
     if (this.idleFragments.length < 128) this.idleFragments.push(view);
     else disposeClonedScene(view.scene);
   }
@@ -182,6 +190,11 @@ export class DebrisRenderer {
         this.fragments.set(body.id, view);
         view.root.name = body.id;
         this.root.add(view.root);
+        if (this.engine)
+          view.stopCompanions = bindShapeCompanionMaterials(
+            this.engine,
+            view.scene,
+          );
       }
       const p = body.position,
         v = body.velocity,

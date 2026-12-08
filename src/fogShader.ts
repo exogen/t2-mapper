@@ -1,3 +1,4 @@
+import { trackWeatherMaterial } from "./engine/weatherShaders";
 /**
  * Custom fog shader code for Tribes 2-style fog rendering.
  *
@@ -12,11 +13,22 @@
  * traveled through each volume, they don't replace the global fog parameters.
  */
 
-import { ShaderChunk } from "three";
+import { volumeFogUniforms } from "./modern/volumetricFogShader";
+import { sunHazeUniforms } from "./modern/outdoorAtmosphere";
+import { globalFogUniforms } from "./globalFogUniforms";
+import {
+  AdditiveBlending,
+  ShaderChunk,
+  ShaderMaterial,
+  UniformsLib,
+  UniformsUtils,
+  type ShaderMaterialParameters,
+} from "three";
 import {
   insertAfterChunk,
   insertBeforeChunk,
   replaceChunk,
+  toneMapDisplayColor,
   type ShaderSource,
 } from "./shaderUtils";
 
@@ -168,15 +180,26 @@ export const fogFragmentShader = `
   }
   float fogFactor = hazePct + volPct;
 
+  vec3 fogTint = fogColor;
+  #ifdef USE_FOG_WORLD_POSITION
+    vec3 eyeRay = vFogWorldPosition - cameraPosition;
+    fogTint = sunlitFogColor(fogColor, normalize(eyeRay), cameraPosition, length(eyeRay));
+    lightFogVolume(fogFactor, fogTint, fogColor, length(eyeRay));
+  #endif
+  ${toneMapDisplayColor("fogTint")}
   #ifdef FOG_ADDITIVE
   // An additive surface cannot mix toward the fog colour — that would ADD
   // fog. The engine disables the fog texture stage for Additive/Subtractive
   // materials and scales their alpha by 1 - fog instead (tsMesh.cc; the
   // flare spikes do the same with 1 - haze, FUN_0063e2e0), so they fade out.
   gl_FragColor.rgb *= 1.0 - fogFactor;
+  #elif defined(FOG_PREMULTIPLIED)
+  // Coverage carries the fog tint. Pure emission has zero coverage and
+  // therefore fades to black, even when both share a draw with smoke or ash.
+  gl_FragColor.rgb = mix(gl_FragColor.rgb, fogTint * gl_FragColor.a, fogFactor);
   #else
   // Apply fog using global fogColor (per-volume colors not used in Tribes 2)
-  gl_FragColor.rgb = mix(gl_FragColor.rgb, fogColor, fogFactor);
+  gl_FragColor.rgb = mix(gl_FragColor.rgb, fogTint, fogFactor);
   #endif
 
   #ifdef USE_VOLUMETRIC_FOG
@@ -256,6 +279,58 @@ export function installCustomFogShader(): void {
 `;
 }
 
+/** Modern effects pass their final view-space vertex to setEffectFog and use
+ * fog_fragment after shading. Classic particles and ground decals draw without
+ * fog, matching Torque's ParticleEmitter::renderObject pass. */
+export function createFoggedEffectMaterial(
+  parameters: ShaderMaterialParameters & {
+    vertexShader: string;
+    fragmentShader: string;
+  },
+): ShaderMaterial {
+  const modernFog = `#ifndef T2_MODERN_WEATHER
+  #undef USE_FOG
+#endif`;
+  return trackWeatherMaterial(
+    new ShaderMaterial({
+      ...parameters,
+      fog: true,
+      defines: {
+        ...parameters.defines,
+        HAS_FOG_DISTANCE_SCALE: 1,
+        USE_VOLUMETRIC_FOG: 1,
+        USE_FOG_WORLD_POSITION: 1,
+        ...(parameters.blending === AdditiveBlending && { FOG_ADDITIVE: 1 }),
+        ...(parameters.premultipliedAlpha && { FOG_PREMULTIPLIED: 1 }),
+      },
+      uniforms: {
+        ...UniformsUtils.clone(UniformsLib.fog),
+        ...globalFogUniforms,
+        ...sunHazeUniforms,
+        ...volumeFogUniforms,
+        ...parameters.uniforms,
+      },
+      vertexShader: `${modernFog}
+      #include <fog_pars_vertex>
+      void setEffectFog(vec4 eye) {
+        #ifdef USE_FOG
+          vFogDepth = length(eye.xyz);
+          vFogWorldPosition = cameraPosition + eye.xyz * mat3(viewMatrix);
+        #endif
+      }
+      ${parameters.vertexShader}`,
+      fragmentShader: `${modernFog}
+      #include <fog_pars_fragment>
+      #ifdef USE_FOG
+        uniform bool fogEnabled;
+        #include <t2_sun_haze>
+        #include <t2_fog_light>
+      #endif
+      ${parameters.fragmentShader}`,
+    }),
+  );
+}
+
 /**
  * Shared fog shader uniform objects interface.
  * These objects are passed directly to shaders so uniform values can be updated per-frame.
@@ -304,6 +379,7 @@ export function injectCustomFog(
 ): void {
   // Add uniforms - pass objects directly so they stay linked
   addFogUniformsToShader(shader, fogUniforms);
+  Object.assign(shader.uniforms, sunHazeUniforms, volumeFogUniforms);
   if (options.additive) {
     shader.fragmentShader = `#define FOG_ADDITIVE\n${shader.fragmentShader}`;
   }
@@ -347,6 +423,8 @@ export function injectCustomFog(
   uniform float fogRowBase;
   uniform float fogRowStep;
   uniform bool fogEnabled;
+  #include <t2_sun_haze>
+  #include <t2_fog_light>
   #define USE_FOG_WORLD_POSITION
   varying vec3 vFogWorldPosition;
 #endif`,

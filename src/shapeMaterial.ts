@@ -1,3 +1,4 @@
+import { injectSurfaceCloudShadows } from "./engine/weatherShaders";
 /**
  * Shape material utilities and shader modifications.
  */
@@ -16,9 +17,15 @@ import {
   effectLightUniforms,
   glslEffectLightIgnoreDirect,
   glslEffectLightUniforms,
+  glslSurfaceEffectLights,
 } from "./effectLightUniforms";
 import { injectCustomFog, injectSpriteFog } from "./fogShader";
 import { globalFogUniforms } from "./globalFogUniforms";
+import { injectBakedLightning } from "./engine/weatherShaders";
+import {
+  injectSurfaceWeather,
+  trackWeatherMaterial,
+} from "./engine/weatherShaders";
 import { lightsFragmentBeginByType } from "./lightsChunk";
 import {
   glslColorSpace,
@@ -44,6 +51,7 @@ import {
  * matches by function identity.
  */
 function injectShapeLighting(material: Material, shader: ShaderSource): void {
+  injectSurfaceCloudShadows(shader);
   const shapeLight =
     (material.userData.shapeLight as ShapeLightUniforms | undefined) ??
     defaultShapeLightUniforms;
@@ -56,7 +64,11 @@ function injectShapeLighting(material: Material, shader: ShaderSource): void {
   shader.fragmentShader = insertAfterChunk(
     shader.fragmentShader,
     "common",
-    glslColorSpace,
+    `${glslColorSpace}
+#if NUM_SUN_LIGHTS > 0
+${glslEffectLightUniforms}
+varying float vShapeIndoor;
+#endif`,
   );
   shader.fragmentShader = insertAfterChunk(
     shader.fragmentShader,
@@ -70,7 +82,11 @@ varying vec3 vShapeLighting;`,
     shader.vertexShader,
     "common",
     `varying vec3 vShapeLighting;
+#if NUM_SUN_LIGHTS > 0
+varying float vShapeIndoor;
+#endif
 ${glslEffectLightUniforms}
+${glslColorSpace}
 ${glslShapeLightingPars}`,
   );
   shader.vertexShader = insertAfterChunk(
@@ -86,25 +102,44 @@ objectNormal *= length(normal) / max(length(objectNormal), 1e-6);
     shader.vertexShader,
     "project_vertex",
     `// GL_NORMALIZE is disabled in Tribes2.exe: mission scale affects lighting.
-vShapeLighting = shapeLightingSRGB(transformedNormal, mvPosition.xyz);`,
+#if NUM_SUN_LIGHTS > 0
+  vShapeIndoor = shapeLightMode == 1 ? 1.0 : 0.0;
+  vShapeLighting = vec3(0.0);
+  if (shapeLightMode == 1)
+#endif
+  vShapeLighting = shapeLightingSRGB(transformedNormal, mvPosition.xyz);`,
   );
   shader.fragmentShader = replaceChunk(
     shader.fragmentShader,
     "lights_fragment_begin",
-    lightsFragmentBeginByType({
-      directional: "RE_Direct_EffectLightIgnore",
-      punctual: "RE_Direct_EffectLightIgnore",
-    }),
+    `#if NUM_SUN_LIGHTS > 0
+// Both native and pooled DTS draws receive the camera's cascades. Their
+// eligibility for the classic draw pool does not depend on receiving light.
+#define receiveShadow true
+#include <lights_fragment_begin>
+#undef receiveShadow
+${glslSurfaceEffectLights}
+#else
+${lightsFragmentBeginByType({
+  directional: "RE_Direct_EffectLightIgnore",
+  punctual: "RE_Direct_EffectLightIgnore",
+})}
+#endif`,
   );
   shader.fragmentShader = insertBeforeChunk(
     shader.fragmentShader,
     "opaque_fragment",
-    `{
+    `#if NUM_SUN_LIGHTS > 0
+if (vShapeIndoor > 0.5)
+#endif
+{
   vec3 textureSRGB = torqueLinearToSRGB(diffuseColor.rgb);
   vec3 lightingSRGB = vShapeLighting;
   outgoingLight = torqueSRGBToLinear(clamp(lightingSRGB * textureSRGB, 0.0, 1.0)) + totalEmissiveRadiance;
 }`,
   );
+  injectBakedLightning(shader, "diffuseColor.rgb", true);
+  injectSurfaceWeather(shader, "prop", false);
 }
 
 // ── Environment map reflectivity ──
@@ -301,6 +336,7 @@ export function applyShapeShaderModifications(
   mat: MeshBasicMaterial | MeshLambertMaterial,
   envMapOptions?: { reflectionAmount: number },
 ): void {
+  trackWeatherMaterial(mat);
   const additive =
     mat.blending === AdditiveBlending || mat.blending === SubtractiveBlending;
   if (!envMapOptions) {

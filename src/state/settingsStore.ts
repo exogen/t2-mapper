@@ -1,6 +1,13 @@
+import {
+  defaultHdTexturesEnabled,
+  DEFAULT_GRAPHICS_PREFERENCES,
+  restoreGraphicsPreferences,
+  type GraphicsMode,
+  type GraphicsPreferences,
+  type SavedGraphicsPreferences,
+} from "../graphicsSettings";
 import { createStore } from "zustand/vanilla";
 import { subscribeWithSelector } from "zustand/middleware";
-import { classifyDevice, readDeviceSignals } from "../deviceConstraints";
 import {
   DEFAULT_TEAM_COLOR_SCHEME,
   TEAM_COLOR_SCHEMES,
@@ -90,10 +97,6 @@ export const MAX_JOYSTICK_OPACITY = 1;
 export const MIN_SPEED_MULTIPLIER = 0.01;
 export const MAX_SPEED_MULTIPLIER = 1;
 
-/** Render-scale fractions offered in the Graphics panel (of the standard
- *  render resolution: devicePixelRatio clamped to [1, 2]). */
-export const RENDER_SCALE_OPTIONS: readonly number[] = [0.25, 0.5, 0.75, 1];
-
 export const DEFAULT_MOUSE_SENSITIVITY = 32 / 16000; // 0.002
 export const MIN_MOUSE_SENSITIVITY = 1 / 16000;
 export const MAX_MOUSE_SENSITIVITY = 256 / 16000;
@@ -101,9 +104,7 @@ export const MAX_MOUSE_SENSITIVITY = 256 / 16000;
 /** The viewer's own choices, as stored. Read the effective fog and debug
  *  state through `selectFogEnabled` and `selectDebugMode`, which apply the
  *  mode's restrictions and the URL's fog override. */
-export interface Preferences {
-  fogEnabled: boolean;
-  highQualityFog: boolean;
+export interface Preferences extends GraphicsPreferences {
   speedMultiplier: number;
   mouseSensitivity: number;
   invertLookY: boolean;
@@ -124,13 +125,10 @@ export interface Preferences {
   localCastLookaheadMs: number | null;
   /** How far ahead of recorded playback to warm assets. Zero disables it. */
   resourceLookaheadMs: number;
+  loadKtx2Textures: boolean;
+  loadWebpTextures: boolean;
   /** Adjust sound pitch to match playback speed. */
   adjustAudioSpeed: boolean;
-  animationEnabled: boolean;
-  /** Engine-style projected shadows under players and vehicles. */
-  shadowsEnabled: boolean;
-  hdTexturesEnabled: boolean;
-  debugMode: boolean;
   touchMode: TouchMode;
   joystickOpacity: number;
   warriorName: string;
@@ -140,10 +138,6 @@ export interface Preferences {
   sidebarOpen: boolean;
   hasSeenClipRecordingHelp: boolean;
   pauseClipRecordingWhenDemoPaused: boolean;
-  fpsLimit: number | null;
-  /** 3D view resolution as a fraction of the standard render resolution
-   *  (devicePixelRatio clamped to [1, 2]). 1 = 100%. */
-  renderScale: number;
   showInputOverlay: boolean;
   showChat: boolean;
   chatHudStyle: HudStyle;
@@ -170,9 +164,6 @@ export interface Preferences {
   ccPlayerNames: CcPlayerNames;
   followBehindPlayer: boolean;
   flagReturnCamera: FlagReturnCamera;
-  renderOnDemand: boolean;
-  lodEnabled: boolean;
-  showFpsMeter: boolean;
   /** Estimate other players' aim from their packed angles and available moves. */
   aimCorrection: boolean;
   playerInterpolation: Readonly<PlayerInterpolationSettings>;
@@ -194,8 +185,6 @@ export interface SettingsState extends Preferences {
 
 /** Defaults written by the old full-snapshot format. Keep this baseline stable. */
 const LEGACY_DEFAULT_PREFERENCES = {
-  fogEnabled: true,
-  highQualityFog: false,
   speedMultiplier: 0.15,
   mouseSensitivity: 0.002,
   invertLookY: false,
@@ -208,9 +197,6 @@ const LEGACY_DEFAULT_PREFERENCES = {
   localCastLookaheadMs: null,
   resourceLookaheadMs: 5_000,
   adjustAudioSpeed: true,
-  animationEnabled: true,
-  shadowsEnabled: true,
-  debugMode: false,
   touchMode: "moveLookStick",
   joystickOpacity: 0.9,
   warriorName: "MapGenius",
@@ -220,8 +206,6 @@ const LEGACY_DEFAULT_PREFERENCES = {
   sidebarOpen: false,
   hasSeenClipRecordingHelp: false,
   pauseClipRecordingWhenDemoPaused: true,
-  fpsLimit: null,
-  renderScale: 1,
   showInputOverlay: true,
   showChat: true,
   chatHudStyle: "solid",
@@ -247,20 +231,19 @@ const LEGACY_DEFAULT_PREFERENCES = {
   ccPlayerNames: "always",
   followBehindPlayer: false,
   flagReturnCamera: "followHome",
-  showFpsMeter: false,
   aimCorrection: true,
 } as const satisfies Partial<Preferences>;
 
 export const DEFAULT_PREFERENCES: Preferences = {
   ...LEGACY_DEFAULT_PREFERENCES,
+  ...DEFAULT_GRAPHICS_PREFERENCES,
   mouseSensitivity: DEFAULT_MOUSE_SENSITIVITY,
   zoomSpeedMs: 0,
   timelineNoSpoilers: false,
   resourceLookaheadMs: DEFAULT_RESOURCE_LOOKAHEAD_MS,
-  hdTexturesEnabled: true,
+  loadKtx2Textures: true,
+  loadWebpTextures: true,
   observerTeamColors: DEFAULT_TEAM_COLOR_SCHEME,
-  renderOnDemand: false,
-  lodEnabled: true,
   playerInterpolation: DEFAULT_PLAYER_INTERPOLATION,
 };
 
@@ -282,12 +265,13 @@ type PreferenceOverrides = Partial<
 
 type PersistedSettings = PreferenceOverrides & {
   preferencesVersion?: number;
-  useHdTexturePack?: boolean;
   resourceLookaheadOverrideMs?: number;
   playerInterpolation?: Partial<PlayerInterpolationSettings>;
-};
+} & SavedGraphicsPreferences;
 
-const PREFERENCES_VERSION = 2;
+const SPARSE_PREFERENCES_VERSION = 2;
+const TEXTURE_MAPS_PREFERENCES_VERSION = 3;
+const PREFERENCES_VERSION = TEXTURE_MAPS_PREFERENCES_VERSION;
 const STORAGE_KEY = "settings";
 const SAVE_DEBOUNCE_MS = 500;
 
@@ -317,16 +301,16 @@ const clamp = (value: number, min: number, max: number) =>
 function restorePreferenceOverrides(
   saved: PersistedSettings,
 ): PreferenceOverrides {
-  const restored: PreferenceOverrides = {};
-  const legacy = saved.preferencesVersion !== PREFERENCES_VERSION;
+  const version =
+    typeof saved.preferencesVersion === "number" ? saved.preferencesVersion : 0;
+  const legacy = version < SPARSE_PREFERENCES_VERSION;
+  const restored: PreferenceOverrides = restoreGraphicsPreferences(saved, {
+    legacy,
+    migrateTextureMaps: version < TEXTURE_MAPS_PREFERENCES_VERSION,
+  });
   const read = <K extends keyof PreferenceOverrides>(key: K) => {
     const value = saved[key];
-    // HD textures were already saved only when explicitly set.
-    if (
-      legacy &&
-      key !== "hdTexturesEnabled" &&
-      Object.is(value, LEGACY_STORED_DEFAULTS[key])
-    )
+    if (legacy && Object.is(value, LEGACY_STORED_DEFAULTS[key]))
       return undefined;
     return value;
   };
@@ -339,8 +323,6 @@ function restorePreferenceOverrides(
       (restored as Record<string, unknown>)[key] = value;
   };
   const isBoolean = (value: unknown) => typeof value === "boolean";
-  copy("debugMode");
-  copy("showFpsMeter");
   copy("aimCorrection", isBoolean);
   // Older saves included the retail defaults even when only another preference changed.
   const legacyOverride =
@@ -364,16 +346,6 @@ function restorePreferenceOverrides(
       restored.playerInterpolationOverride = overrides;
   }
   copy("audioEnabled");
-  copy("animationEnabled");
-  copy("shadowsEnabled");
-  copy("hdTexturesEnabled", isBoolean);
-  if (
-    restored.hdTexturesEnabled === undefined &&
-    isBoolean(saved.useHdTexturePack)
-  )
-    restored.hdTexturesEnabled = saved.useHdTexturePack;
-  copy("fogEnabled");
-  copy("highQualityFog");
   const speedMultiplier = read("speedMultiplier");
   if (typeof speedMultiplier === "number" && Number.isFinite(speedMultiplier))
     restored.speedMultiplier = clamp(
@@ -424,6 +396,8 @@ function restorePreferenceOverrides(
   if (isResourceLookaheadMs(saved.resourceLookaheadOverrideMs))
     restored.resourceLookaheadMs = saved.resourceLookaheadOverrideMs;
   else copy("resourceLookaheadMs", isResourceLookaheadMs);
+  copy("loadKtx2Textures", isBoolean);
+  copy("loadWebpTextures", isBoolean);
   copy("adjustAudioSpeed");
   copy("invertScroll");
   copy("invertDrag");
@@ -431,10 +405,6 @@ function restorePreferenceOverrides(
   copy("sidebarOpen", isBoolean);
   copy("hasSeenClipRecordingHelp", isBoolean);
   copy("pauseClipRecordingWhenDemoPaused", isBoolean);
-  const fpsLimit = read("fpsLimit");
-  if (fpsLimit === null || Number.isInteger(fpsLimit))
-    restored.fpsLimit = fpsLimit;
-  copy("renderScale", (value) => RENDER_SCALE_OPTIONS.includes(value));
   copy("showInputOverlay");
   copy("showChat");
   copy("chatHudStyle", (value) => HUD_STYLE_VALUES.includes(value));
@@ -493,20 +463,6 @@ function mergeOverrides(
   };
 }
 
-/** Effective fog: forced on where the mode can't disable it, otherwise the
- *  URL override wins over the preference. */
-export function selectFogEnabled(state: SettingsState): boolean {
-  return (
-    !state.access.canDisableFog ||
-    (state.fogEnabledOverride ?? state.fogEnabled)
-  );
-}
-
-/** Effective debug mode, gated by what the mode allows. */
-export function selectDebugMode(state: SettingsState): boolean {
-  return state.access.canShowDebugVisuals && state.debugMode;
-}
-
 export type SettingsStore = ReturnType<typeof createSettingsStore>;
 
 /**
@@ -515,8 +471,7 @@ export type SettingsStore = ReturnType<typeof createSettingsStore>;
  * SettingsProvider's hooks; everything else uses `getState`/`subscribe`.
  */
 export function createSettingsStore() {
-  const hdTexturesDefaultEnabled =
-    !classifyDevice(readDeviceSignals()).constrained;
+  const hdTexturesDefaultEnabled = defaultHdTexturesEnabled();
   const {
     // The provider restores this on non-touch devices once input is known.
     sidebarOpen: _sidebarOpen,
@@ -579,7 +534,12 @@ export function createSettingsStore() {
     if (!Object.keys(changes).length) return;
     pending = mergeOverrides(pending, changes);
     // Save the choice before the renderer starts replacing textures.
-    if (changes.hdTexturesEnabled !== undefined) flushChoices();
+    if (
+      changes.hdTexturesEnabled !== undefined ||
+      changes.loadKtx2Textures !== undefined ||
+      changes.loadWebpTextures !== undefined
+    )
+      flushChoices();
     else {
       if (saveTimer !== null) clearTimeout(saveTimer);
       saveTimer = setTimeout(flushChoices, SAVE_DEBOUNCE_MS);
@@ -608,6 +568,14 @@ export function setPreferences(
   } = changes;
   store.saveChoices(choices);
   store.setState(changes);
+}
+
+export function setGraphicsMode(
+  graphicsMode: GraphicsMode,
+  store: SettingsStore = settingsStore,
+): void {
+  if (store.getState().graphicsMode === graphicsMode) return;
+  setPreferences({ graphicsMode }, store);
 }
 
 /** A `useState`-style setter for one preference. */

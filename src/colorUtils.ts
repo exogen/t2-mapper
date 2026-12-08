@@ -8,6 +8,14 @@
  */
 import type { Color3, Color4 } from "./scene/types";
 
+export function srgbToLinear(c: number) {
+  return c <= 0.04045 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4;
+}
+
+export const srgbByteToLinear = Float32Array.from({ length: 256 }, (_, i) =>
+  srgbToLinear(i / 255),
+);
+
 /** Parse a Torque color string to a plain {r, g, b} object (raw sRGB). */
 export function parseColor3(
   s: string | undefined,

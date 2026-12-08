@@ -86,7 +86,12 @@ export function applyStreamEntityPose(
     child.visible = false;
     return;
   }
-  if (usesWorldSpaceBeamGeometry(renderEntity)) {
+  // Precipitation ghosts carry weather state. Their view follows the camera
+  // and has no per-ghost transform to interpolate.
+  if (
+    renderEntity?.renderType === "Precipitation" ||
+    usesWorldSpaceBeamGeometry(renderEntity)
+  ) {
     child.visible = true;
     return;
   }

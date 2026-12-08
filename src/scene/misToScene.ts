@@ -5,6 +5,7 @@
 
 import type { TorqueObject } from "../torqueScript";
 import { parseColor3, parseColor4 } from "../colorUtils";
+import { defaultSunFlare } from "./types";
 import type { SkyWeather } from "./skyWeather";
 import { LIQUID_TYPES } from "../collision/waterLevel";
 import type {
@@ -232,6 +233,14 @@ export function sunFromMis(obj: TorqueObject): SceneSun {
       b: 0.5,
       a: 1,
     }),
+    flare: {
+      scale: propFloat(obj, "lensFlareScale") ?? defaultSunFlare.scale,
+      intensity:
+        propFloat(obj, "lensFlareIntensity") ?? defaultSunFlare.intensity,
+      frontSize: propFloat(obj, "frontFlareSize") ?? defaultSunFlare.frontSize,
+      backSize: propFloat(obj, "backFlareSize") ?? defaultSunFlare.backSize,
+      color: parseColor4(prop(obj, "flareColor"), defaultSunFlare.color),
+    },
   };
 }
 

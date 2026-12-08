@@ -1,5 +1,5 @@
 import { Object3D, Vector3, type Camera } from "three";
-import { textureToUrl } from "../loaders";
+import { textureImageToUrl } from "../loaders";
 import { resolveFlagTeam, shouldShowFlagMarker } from "../state/flagTeam";
 import { commandCircuitStore } from "../state/commandCircuitStore";
 import { getFlagIffDisplay } from "../state/iffView";
@@ -22,7 +22,7 @@ import type { GameEntity } from "../state/gameEntityTypes";
 import type { FrameContext } from "./frameScheduler";
 
 const FLAG_ICON_HEIGHT = 1.5;
-const FLAG_ICON_URL = textureToUrl("commander/MiniIcons/com_flag_grey");
+const FLAG_ICON_URL = textureImageToUrl("commander/MiniIcons/com_flag_grey");
 
 // ── Layout (CSS pixels, mirroring the old FlagMarker.module.css) ──
 

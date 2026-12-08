@@ -1,9 +1,11 @@
 import { expect, it, vi } from "vitest";
 import {
+  DataArrayTexture,
   DataTexture,
   Mesh,
   MeshBasicMaterial,
   MeshLambertMaterial,
+  MeshStandardMaterial,
   PerspectiveCamera,
   Scene,
   ShaderLib,
@@ -19,34 +21,64 @@ import { FrameScheduler } from "./frameScheduler";
 import { createTerrainView } from "./terrainView";
 import { registerShadowRenderer } from "./shadowControl";
 import { FramePriority } from "./framePriority";
+import { settingsStore } from "../state/settingsStore";
+import { bakeTerrainLightmap } from "../terrainLightmap";
 import { commandCircuitStore } from "../state/commandCircuitStore";
 import { SceneAssets } from "../assets/sceneAssets";
 import { collisionState } from "../collision/collisionContext";
+import { terrainContactCaptures } from "./terrainContactCapture";
+
+const grass = vi.hoisted(() => ({
+  load: vi.fn(),
+  install: vi.fn(),
+  dispose: vi.fn(),
+}));
+vi.mock("../modern/terrainGrass", () => {
+  grass.load();
+  return { installTerrainGrass: grass.install };
+});
 
 const loads = vi.hoisted(() => ({
   terrain: vi.fn(),
   textures: vi.fn(),
   terrainTextureUrl: vi.fn((name: string) => name),
   detailTextureUrl: vi.fn((name: string) => name),
+  loadSurfaceMaps: vi.fn(),
+  surfaceMaps: vi.fn(),
 }));
 vi.mock("../assets/htmlTextures", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../assets/htmlTextures")>()),
   retainHtmlTexture: vi.fn(() => true),
 }));
 vi.mock("./terrainCache", () => ({ loadTerrainAsset: loads.terrain }));
+vi.mock("../modern/terrainSurfaceMaps", async () => {
+  loads.loadSurfaceMaps();
+  return {
+    reliefShader: await import("../modern/terrainReliefShader"),
+    bindTerrainSurfaceMaps: loads.surfaceMaps,
+    bindTerrainMacroNormal: vi.fn(),
+  };
+});
 vi.mock("./textures", () => ({ loadTextures: loads.textures }));
 vi.mock("../terrainLightmap", async () => {
   const { DataTexture } = await import("three");
   return {
-    bakeTerrainLightmap: () => ({
+    prepareTerrainLightmap: vi.fn(() => ({})),
+    bakeTerrainLightmap: vi.fn(() => ({
       texture: new DataTexture(new Uint8Array([255]), 1, 1),
-      step: () => true,
-    }),
+      step: vi.fn(() => true),
+    })),
   };
 });
 vi.mock("../loaders", () => ({
+  renderProfileUrl: () => undefined,
   FALLBACK_TEXTURE_URL: "white.png",
+  RESOURCE_ROOT_URL: "/base/",
+  optionalResourceUrl: (path: string) => `/base/${path}`,
+  originalTextureUrl: (url: string) => url,
+  preferredTextureUrl: (url: string) => url,
   terrainTextureToUrl: loads.terrainTextureUrl,
+  textureImageToUrl: (path: string) => `/base/textures/${path}.png`,
   textureToUrl: loads.detailTextureUrl,
 }));
 vi.mock("../logger", () => ({
@@ -105,6 +137,8 @@ it("keeps terrain and shadows during a detail-only switch and rebuilds changed b
   const previousCommandMap = commandCircuitStore.getState().active;
   commandCircuitStore.setState({ active: false });
   const releaseShadow = registerShadowRenderer(renderer);
+  const { graphicsMode, terrainGrass } = settingsStore.getState();
+  settingsStore.setState({ graphicsMode: "modern", terrainGrass: false });
   const view = createTerrainView(
     {
       id: "terrain-shadow-transition",
@@ -124,6 +158,9 @@ it("keeps terrain and shadows during a detail-only switch and rebuilds changed b
   const newDetail = new DataTexture(undefined, 8, 4);
   try {
     await vi.waitFor(() => expect(loads.textures).toHaveBeenCalledTimes(2));
+    expect(bakeTerrainLightmap).not.toHaveBeenCalled();
+    settingsStore.setState({ graphicsMode: "classic" });
+    expect(bakeTerrainLightmap).toHaveBeenCalledOnce();
     const primary = view.root.children[0].children[0] as Mesh<
       import("three").BufferGeometry,
       MeshLambertMaterial | MeshBasicMaterial
@@ -159,6 +196,7 @@ it("keeps terrain and shadows during a detail-only switch and rebuilds changed b
     expect(primary.castShadow).toBe(true);
     expect(pool().castShadow).toBe(true);
     expect(renderer.shadowMap.needsUpdate).toBe(true);
+    expect(grass.load).not.toHaveBeenCalled();
     commandCircuitStore.setState({ active: false });
     expect(pool().castShadow).toBe(true);
     const collision = collisionState().terrain;
@@ -176,7 +214,12 @@ it("keeps terrain and shadows during a detail-only switch and rebuilds changed b
       return shader.uniforms;
     };
     const uniforms = compile(originalMaterial);
+    expect(terrainContactCaptures.has(engine)).toBe(false);
+    expect(uniforms).not.toHaveProperty("terrainFixtureMap");
     expect(compile(pooledMaterial).detailTexture).toBe(uniforms.detailTexture);
+    const mask = uniforms.terrainLayers.value;
+    expect(loads.loadSurfaceMaps).not.toHaveBeenCalled();
+    expect(loads.surfaceMaps).not.toHaveBeenCalled();
     expect(uniforms.detailEnabled.value).toBe(false);
     finishTexture("detail", oldDetail);
     await vi.waitFor(() => expect(uniforms.detailEnabled.value).toBe(true));
@@ -223,6 +266,80 @@ it("keeps terrain and shadows during a detail-only switch and rebuilds changed b
     await vi.waitFor(() => expect(primary.material).not.toBe(fallback));
     expect(primary.castShadow).toBe(true);
     expect(collisionState().terrain).toBe(collision);
+    const mappedTerrain = new DataArrayTexture();
+    loads.surfaceMaps.mockImplementationOnce(
+      (_, _urls, _slices, _masks, _stock, _physical, apply) => {
+        apply({
+          texture: mappedTerrain,
+          slices: [],
+          stock: false,
+          companion: [{ normal: 1 }],
+        });
+        return () => {
+          apply(null);
+          mappedTerrain.dispose();
+        };
+      },
+    );
+    settingsStore.setState({ graphicsMode: "modern" });
+    settingsStore.setState({ graphicsMode: "classic" });
+    await vi.dynamicImportSettled();
+    expect(loads.loadSurfaceMaps).toHaveBeenCalledOnce();
+    expect(loads.surfaceMaps).not.toHaveBeenCalled();
+    expect(compile(primary.material).terrainLayers.value).toBe(mask);
+    const previousBake = vi
+      .mocked(bakeTerrainLightmap)
+      .mock.results.at(-1)!.value!;
+    const bakeCount = vi.mocked(bakeTerrainLightmap).mock.calls.length;
+    const disposeMaps = vi.spyOn(mappedTerrain, "dispose");
+    const disposeBake = vi.spyOn(previousBake.texture, "dispose");
+    settingsStore.setState({ graphicsMode: "modern" });
+    expect(disposeBake).toHaveBeenCalledOnce();
+    expect(primary.material).toBeInstanceOf(MeshStandardMaterial);
+    expect(primary.receiveShadow && pool().receiveShadow).toBe(true);
+    expect(collisionState().terrain).toBe(collision);
+    expect(primary.geometry).toBe(geometry);
+    const modernShader: ShaderSource = { ...ShaderLib.standard, uniforms: {} };
+    primary.material.onBeforeCompile(
+      modernShader as Parameters<typeof primary.material.onBeforeCompile>[0],
+      renderer,
+    );
+    expect(modernShader.fragmentShader).not.toContain("lightmapNdotL");
+    expect(modernShader.uniforms).not.toHaveProperty("terrainLightmap");
+    expect(modernShader.uniforms).toHaveProperty("terrainFixtureMap");
+    await vi.waitFor(() =>
+      expect(terrainContactCaptures.has(engine)).toBe(true),
+    );
+    await vi.waitFor(() => expect(loads.surfaceMaps).toHaveBeenCalledOnce());
+    expect(loads.surfaceMaps.mock.lastCall?.slice(1, 6)).toEqual([
+      ["hd/grass"],
+      [-1],
+      mask,
+      false,
+      true,
+    ]);
+    expect(modernShader.uniforms.terrainLayers.value).toBe(mappedTerrain);
+    grass.install.mockReturnValue(grass.dispose);
+    settingsStore.setState({ terrainGrass: true });
+    settingsStore.setState({ terrainGrass: false });
+    await vi.dynamicImportSettled();
+    expect(grass.load).toHaveBeenCalledOnce();
+    expect(grass.install).not.toHaveBeenCalled();
+    settingsStore.setState({ terrainGrass: true });
+    await vi.waitFor(() => expect(grass.install).toHaveBeenCalledOnce());
+    settingsStore.setState({ terrainGrass: false });
+    expect(grass.dispose).toHaveBeenCalledOnce();
+    settingsStore.setState({ graphicsMode: "classic" });
+    expect(disposeMaps).toHaveBeenCalledOnce();
+    expect(bakeTerrainLightmap).toHaveBeenCalledTimes(bakeCount + 1);
+    expect(primary.receiveShadow || pool().receiveShadow).toBe(false);
+    expect(terrainContactCaptures.has(engine)).toBe(false);
+    const classicUniforms = compile(primary.material);
+    expect(classicUniforms).not.toHaveProperty("terrainFixtureMap");
+    expect(classicUniforms.terrainLightmap.value).not.toBe(
+      previousBake.texture,
+    );
+    expect(loads.textures).toHaveBeenCalledTimes(4);
     const disposeSolid = vi.spyOn(primary.material, "dispose");
     renderer.shadowMap.needsUpdate = false;
     for (const cleanup of hostCleanups) cleanup();
@@ -239,6 +356,7 @@ it("keeps terrain and shadows during a detail-only switch and rebuilds changed b
     expect(renderer.shadowMap.needsUpdate).toBe(false);
   } finally {
     view.dispose();
+    settingsStore.setState({ graphicsMode, terrainGrass });
     engine.sceneAssets.dispose();
     commandCircuitStore.setState({ active: previousCommandMap });
     releaseShadow();

@@ -14,10 +14,19 @@ import { useDataSource } from "../state/gameEntityStore";
 import { applyModeFeatureAccess } from "./modeFeatureAccess";
 import { clipStore } from "../state/clipStore";
 import {
+  selectDebugMode,
+  selectGraphicsMode,
+  selectHdTexturesEnabled,
+  selectOriginalDIFLightmap,
+  selectTerrainMapView,
+  selectFogEnabled,
+  type GraphicsMode,
+  type TerrainDetailFalloff,
+} from "../graphicsSettings";
+import {
   clearFogEnabledOverride,
   readPersistedSettings,
-  selectDebugMode,
-  selectFogEnabled,
+  setGraphicsMode,
   setPreference,
   settingsStore,
   updateHudPreference,
@@ -54,12 +63,13 @@ export {
   MIN_JOYSTICK_OPACITY,
   MIN_MOUSE_SENSITIVITY,
   MIN_SPEED_MULTIPLIER,
-  RENDER_SCALE_OPTIONS,
 } from "../state/settingsStore";
 
 type StateSetter<T> = Dispatch<SetStateAction<T>>;
 
 type SettingsContextType = {
+  graphicsMode: GraphicsMode;
+  setGraphicsMode: (mode: GraphicsMode) => void;
   clipPlaybackActive: boolean;
   clipHudLocked: boolean;
   canDisableFog: boolean;
@@ -77,6 +87,58 @@ type SettingsContextType = {
   animationEnabled: boolean;
   setAnimationEnabled: StateSetter<boolean>;
   shadowsEnabled: boolean;
+  shadowedFog: boolean;
+  fogShadowStrength: number;
+  fogVariation: number;
+  sunHazeStrength: number;
+  horizonAtmosphere: number;
+  cloudShadowStrength: number;
+  sunStrength: number;
+  skyStrength: number;
+  setShadowedFog: StateSetter<boolean>;
+  setFogShadowStrength: StateSetter<number>;
+  setFogVariation: StateSetter<number>;
+  setSunHazeStrength: StateSetter<number>;
+  setHorizonAtmosphere: StateSetter<number>;
+  setCloudShadowStrength: StateSetter<number>;
+  setSunStrength: StateSetter<number>;
+  setSkyStrength: StateSetter<number>;
+  exteriorLightmapFill: number;
+  setExteriorLightmapFill: StateSetter<number>;
+  exteriorFixtureGlow: number;
+  setExteriorFixtureGlow: StateSetter<number>;
+  skyRendering: Preferences["skyRendering"];
+  setSkyRendering: StateSetter<Preferences["skyRendering"]>;
+  terrainParallaxStrength: number;
+  setTerrainParallaxStrength: StateSetter<number>;
+  terrainMacroNormalStrength: number;
+  setTerrainMacroNormalStrength: StateSetter<number>;
+  terrainMacroNormalTiling: number;
+  setTerrainMacroNormalTiling: StateSetter<number>;
+  terrainNormalStrength: number;
+  setTerrainNormalStrength: StateSetter<number>;
+  terrainDetailStrength: number;
+  setTerrainDetailStrength: StateSetter<number>;
+  terrainCrackStrength: number;
+  setTerrainCrackStrength: StateSetter<number>;
+  terrainDetailFalloff: TerrainDetailFalloff;
+  setTerrainDetailFalloff: StateSetter<TerrainDetailFalloff>;
+  rockEdgeBlending: boolean;
+  setRockEdgeBlending: StateSetter<boolean>;
+  rockEdgeAngle: number;
+  setRockEdgeAngle: StateSetter<number>;
+  rockEdgeWidthCm: number;
+  setRockEdgeWidthCm: StateSetter<number>;
+  modernWater: boolean;
+  setModernWater: StateSetter<boolean>;
+  modernTrees: boolean;
+  setModernTrees: StateSetter<boolean>;
+  modernRain: boolean;
+  setModernRain: StateSetter<boolean>;
+  modernLightning: boolean;
+  setModernLightning: StateSetter<boolean>;
+  terrainGrass: boolean;
+  setTerrainGrass: StateSetter<boolean>;
   hdTexturesEnabled: boolean;
   hdTexturesDefaultEnabled: boolean;
   setHdTexturesEnabled: StateSetter<boolean>;
@@ -150,6 +212,10 @@ type SettingsContextType = {
 };
 
 type DebugContextType = {
+  showOriginalDIFLightmap: boolean;
+  setShowOriginalDIFLightmap: StateSetter<boolean>;
+  terrainMapView: Preferences["terrainMapView"];
+  setTerrainMapView: StateSetter<Preferences["terrainMapView"]>;
   canShowDebugVisuals: boolean;
   canShowEntityList: boolean;
   debugMode: boolean;
@@ -160,6 +226,10 @@ type DebugContextType = {
   setLodEnabled: StateSetter<boolean>;
   showFpsMeter: boolean;
   setShowFpsMeter: StateSetter<boolean>;
+  loadKtx2Textures: boolean;
+  setLoadKtx2Textures: StateSetter<boolean>;
+  loadWebpTextures: boolean;
+  setLoadWebpTextures: StateSetter<boolean>;
   aimCorrection: boolean;
   setAimCorrection: StateSetter<boolean>;
   playerInterpolation: Preferences["playerInterpolation"];
@@ -194,6 +264,7 @@ function setter<K extends Exclude<keyof Preferences, "hudPreferences">>(
 }
 
 const settingsActions = {
+  setGraphicsMode,
   setFogEnabled: ((action) => {
     setPreference("fogEnabled", action);
     clearFogEnabledOverride();
@@ -205,6 +276,32 @@ const settingsActions = {
   setAudioEnabled: setter("audioEnabled"),
   setAnimationEnabled: setter("animationEnabled"),
   setShadowsEnabled: setter("shadowsEnabled"),
+  setShadowedFog: setter("shadowedFog"),
+  setFogShadowStrength: setter("fogShadowStrength"),
+  setFogVariation: setter("fogVariation"),
+  setSunHazeStrength: setter("sunHazeStrength"),
+  setHorizonAtmosphere: setter("horizonAtmosphere"),
+  setCloudShadowStrength: setter("cloudShadowStrength"),
+  setSunStrength: setter("sunStrength"),
+  setSkyStrength: setter("skyStrength"),
+  setExteriorLightmapFill: setter("exteriorLightmapFill"),
+  setExteriorFixtureGlow: setter("exteriorFixtureGlow"),
+  setSkyRendering: setter("skyRendering"),
+  setTerrainParallaxStrength: setter("terrainParallaxStrength"),
+  setTerrainMacroNormalStrength: setter("terrainMacroNormalStrength"),
+  setTerrainMacroNormalTiling: setter("terrainMacroNormalTiling"),
+  setTerrainNormalStrength: setter("terrainNormalStrength"),
+  setTerrainDetailStrength: setter("terrainDetailStrength"),
+  setTerrainCrackStrength: setter("terrainCrackStrength"),
+  setTerrainDetailFalloff: setter("terrainDetailFalloff"),
+  setRockEdgeBlending: setter("rockEdgeBlending"),
+  setRockEdgeAngle: setter("rockEdgeAngle"),
+  setRockEdgeWidthCm: setter("rockEdgeWidthCm"),
+  setModernWater: setter("modernWater"),
+  setModernTrees: setter("modernTrees"),
+  setModernRain: setter("modernRain"),
+  setModernLightning: setter("modernLightning"),
+  setTerrainGrass: setter("terrainGrass"),
   setHdTexturesEnabled: setter("hdTexturesEnabled"),
   setWarriorName: setter("warriorName"),
   setAudioVolume: setter("audioVolume"),
@@ -250,6 +347,7 @@ function selectSettings(
 ): Omit<SettingsContextType, "clipPlaybackActive" | "clipHudLocked"> {
   return {
     ...settingsActions,
+    graphicsMode: selectGraphicsMode(state),
     canDisableFog: state.access.canDisableFog,
     fogEnabled: selectFogEnabled(state),
     highQualityFog: state.highQualityFog,
@@ -258,7 +356,33 @@ function selectSettings(
     audioEnabled: state.audioEnabled,
     animationEnabled: state.animationEnabled,
     shadowsEnabled: state.shadowsEnabled,
-    hdTexturesEnabled: state.hdTexturesEnabled,
+    shadowedFog: state.shadowedFog,
+    fogShadowStrength: state.fogShadowStrength,
+    fogVariation: state.fogVariation,
+    sunHazeStrength: state.sunHazeStrength,
+    horizonAtmosphere: state.horizonAtmosphere,
+    cloudShadowStrength: state.cloudShadowStrength,
+    sunStrength: state.sunStrength,
+    skyStrength: state.skyStrength,
+    exteriorLightmapFill: state.exteriorLightmapFill,
+    exteriorFixtureGlow: state.exteriorFixtureGlow,
+    skyRendering: state.skyRendering,
+    terrainMacroNormalStrength: state.terrainMacroNormalStrength,
+    terrainMacroNormalTiling: state.terrainMacroNormalTiling,
+    terrainNormalStrength: state.terrainNormalStrength,
+    terrainParallaxStrength: state.terrainParallaxStrength,
+    terrainDetailStrength: state.terrainDetailStrength,
+    terrainCrackStrength: state.terrainCrackStrength,
+    terrainDetailFalloff: state.terrainDetailFalloff,
+    rockEdgeBlending: state.rockEdgeBlending,
+    rockEdgeAngle: state.rockEdgeAngle,
+    rockEdgeWidthCm: state.rockEdgeWidthCm,
+    modernWater: state.modernWater,
+    modernTrees: state.modernTrees,
+    modernRain: state.modernRain,
+    modernLightning: state.modernLightning,
+    terrainGrass: state.terrainGrass,
+    hdTexturesEnabled: selectHdTexturesEnabled(state),
     hdTexturesDefaultEnabled: state.hdTexturesDefaultEnabled,
     warriorName: state.warriorName,
     audioVolume: state.audioVolume,
@@ -297,10 +421,14 @@ function selectSettings(
 }
 
 const debugActions = {
+  setShowOriginalDIFLightmap: setter("showOriginalDIFLightmap"),
+  setTerrainMapView: setter("terrainMapView"),
   setDebugMode: setter("debugMode"),
   setRenderOnDemand: setter("renderOnDemand"),
   setLodEnabled: setter("lodEnabled"),
   setShowFpsMeter: setter("showFpsMeter"),
+  setLoadKtx2Textures: setter("loadKtx2Textures"),
+  setLoadWebpTextures: setter("loadWebpTextures"),
   setAimCorrection: setter("aimCorrection"),
   setPlayerInterpolation: setter("playerInterpolation"),
 };
@@ -308,12 +436,16 @@ const debugActions = {
 function selectDebug(state: SettingsState): DebugContextType {
   return {
     ...debugActions,
+    showOriginalDIFLightmap: selectOriginalDIFLightmap(state),
     canShowDebugVisuals: state.access.canShowDebugVisuals,
     canShowEntityList: state.access.canShowEntityList,
+    terrainMapView: selectTerrainMapView(state),
     debugMode: selectDebugMode(state),
     renderOnDemand: state.renderOnDemand,
     lodEnabled: state.lodEnabled,
     showFpsMeter: state.showFpsMeter,
+    loadKtx2Textures: state.loadKtx2Textures,
+    loadWebpTextures: state.loadWebpTextures,
     aimCorrection: state.aimCorrection,
     playerInterpolation: state.playerInterpolation,
   };

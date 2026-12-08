@@ -8,6 +8,7 @@ import {
   type WebGLRenderer,
 } from "three";
 import { createStore } from "zustand/vanilla";
+import { createRainPreviewStore } from "../state/rainPreview";
 import { FramePriority } from "./framePriority";
 import { FrameScheduler, type FrameContext } from "./frameScheduler";
 import { TickClock } from "./tickClock";
@@ -90,6 +91,7 @@ export interface EngineFeatures {
 export class GameEngine {
   readonly scheduler = new FrameScheduler();
   readonly ticks = new TickClock();
+  readonly rainPreview = createRainPreviewStore();
   readonly audioRecovery = createStore<{ enableSound: (() => void) | null }>(
     () => ({ enableSound: null }),
   );
@@ -175,7 +177,7 @@ export class GameEngine {
 
   private getSceneAssetOwner() {
     if (!this.sceneAssetOwner) {
-      const assets = new SceneAssets();
+      const assets = new SceneAssets(() => this.currentHost?.renderer);
       const manager = new LoadingManager();
       // Keep scene work visible to the existing canvas loading observer.
       manager.resolveURL = (url) => DefaultLoadingManager.resolveURL(url);
@@ -361,6 +363,7 @@ export class GameEngine {
     install: (value: T, host: EngineHost) => Cleanup,
     onError?: (error: unknown) => void,
     getUrls?: () => readonly string[],
+    retainTexture = retainHtmlTexture,
   ): () => void {
     let currentAssets: SceneAssets;
     let currentUrls: readonly string[] | undefined;
@@ -386,7 +389,7 @@ export class GameEngine {
         ((nextAssets) => {
           const nextUrls = getUrls();
           const retained = nextUrls
-            .map((url) => retainHtmlTexture(url, nextAssets))
+            .map((url) => retainTexture(url, nextAssets))
             .every(Boolean);
           if (
             !ready ||

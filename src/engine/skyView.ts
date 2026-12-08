@@ -1,6 +1,7 @@
+import { trackWeatherMaterial } from "./weatherShaders";
+import { volumeFogUniforms } from "../modern/volumetricFogShader";
 import {
-  BufferAttribute,
-  BufferGeometry,
+  type BufferGeometry,
   Color,
   CubeTexture,
   Group,
@@ -21,7 +22,7 @@ import {
   setShapeEnvMap,
   shapeEnvMapUniforms,
 } from "../shapeMaterial";
-import { glslColorSpace } from "../shaderUtils";
+import { glslColorSpace, toneMapDisplayColor } from "../shaderUtils";
 import { computeSkyFogBands, skyFogAlphaGlsl } from "../skyFogBands";
 import { engineStore } from "../state/engineStore";
 import { streamClock } from "../state/streamPlaybackStore";
@@ -30,8 +31,9 @@ import type { SkyEntity } from "../state/gameEntityTypes";
 import {
   selectDebugMode,
   selectFogEnabled,
-  settingsStore,
-} from "../state/settingsStore";
+  selectSkyRendering,
+} from "../graphicsSettings";
+import { settingsStore } from "../state/settingsStore";
 import {
   loadBitmapTexture,
   retainBitmapTexture,
@@ -39,6 +41,15 @@ import {
 import { loadHtmlTexture, retainHtmlTexture } from "../assets/htmlTextures";
 import type { SceneAssets } from "../assets/sceneAssets";
 import { setupTexture } from "../textureUtils";
+import {
+  sunHazeUniforms,
+  waterLightUniforms,
+} from "../modern/outdoorAtmosphere";
+import { skyPaintMode } from "../modern/skyPaint";
+import { publishOutdoorSky } from "./skyState";
+import { SkyRadiance } from "../modern/skyRadiance";
+import { skySunUniforms } from "../modern/skySun";
+import { acquireFullscreenTriangle } from "./sharedGpuResources";
 import { startCloudLayers } from "./cloudLayers";
 import { loadSharedDetailMapList } from "./detailMapList";
 import { createDynamicFog } from "./dynamicFog";
@@ -157,10 +168,17 @@ function loadSharedCubeTexture(
 const NO_FOG_COLOR = new Color(0, 0, 0);
 
 const skyVertexShader = `
-  varying vec2 vUv;
+  uniform samplerCube skybox;
+  uniform vec3 atmosphereSunDirection;
+  #include <t2_sun_opening>
+  uniform mat4 inverseProjectionMatrix;
+  uniform mat4 cameraMatrixWorld;
+  varying vec4 vWorldRay;
 
   void main() {
-    vUv = uv;
+    vSolarOpening = solarOpening(skybox, atmosphereSunDirection);
+    vec4 ray = inverseProjectionMatrix * vec4(position.xy, 1.0, 1.0);
+    vWorldRay = vec4(mat3(cameraMatrixWorld) * ray.xyz, ray.w);
     gl_Position = vec4(position.xy, 0.9999, 1.0);
   }
 `;
@@ -171,13 +189,15 @@ const skyVertexShader = `
  */
 const skyFragmentCommon = `
   uniform vec3 fogColor;
+  uniform vec3 skySunlight;
   uniform bool enableFog;
-  uniform mat4 inverseProjectionMatrix;
-  uniform mat4 cameraMatrixWorld;
+  varying vec4 vWorldRay;
 
-  varying vec2 vUv;
-
+  #include <t2_sky_flash>
   ${skyFogAlphaGlsl}
+  #include <t2_sun_haze>
+  #include <t2_solar_radiance>
+  #include <t2_fog_light>
 
   // Convert linear to sRGB for display
   // shaderMaterial does NOT get automatic linear->sRGB output conversion
@@ -185,14 +205,12 @@ const skyFragmentCommon = `
   ${glslColorSpace}
 
   vec3 skyRayDirection() {
-    vec2 ndc = vUv * 2.0 - 1.0;
-    vec4 viewPos = inverseProjectionMatrix * vec4(ndc, 1.0, 1.0);
-    viewPos.xyz /= viewPos.w;
-    vec3 direction = normalize((cameraMatrixWorld * vec4(viewPos.xyz, 0.0)).xyz);
-    return vec3(direction.z, direction.y, -direction.x);
+    return normalize(vWorldRay.xyz / vWorldRay.w);
   }
 
   vec4 skyFragColor(vec3 linearSkyColor, vec3 direction) {
+    // Expose the sampled paint in linear light before the horizon fog blend.
+    vec3 exposedSky = linearSkyColor * stormSkyExposure;
     vec3 finalColor;
     if (enableFog) {
       // Tribes2.exe fog/sky boundary (Sky::renderSkyBox, 0x5acb20):
@@ -202,24 +220,37 @@ const skyFragmentCommon = `
       // the same bands analytically per ray.
       float finalFogFactor = skyFogAlpha(direction);
       // Fixed-function GL blended the display-encoded colors.
-      finalColor = mix(torqueLinearToSRGB(linearSkyColor), torqueLinearToSRGB(fogColor), finalFogFactor);
+      vec3 baseFog = torqueLinearToSRGB(fogColor);
+      vec3 tint = sunlitFogColor(baseFog, direction, cameraPosition, 1e6);
+      if (horizonStrength > 0.0) finalFogFactor = skyAirOpacity(finalFogFactor, direction.y);
+      lightFogVolume(finalFogFactor, tint, baseFog, volumeFogFar);
+      if (skyPaintMode > 0 && skyPaintCurve.y > 0.0) {
+        finalColor = torqueLinearToSRGB(mix(exposedSky, torqueSRGBToLinear(tint), finalFogFactor));
+      } else {
+        finalColor = mix(torqueLinearToSRGB(exposedSky), tint, finalFogFactor);
+      }
     } else {
-      finalColor = torqueLinearToSRGB(linearSkyColor);
+      finalColor = torqueLinearToSRGB(exposedSky);
     }
+    if (stormFlashCount > 0) finalColor = torqueLinearToSRGB(torqueSRGBToLinear(finalColor) + stormSkyLight(direction, linearSkyColor, 0.35, cameraPosition));
     // The blend is already in display space.
+    ${toneMapDisplayColor("finalColor")}
     return vec4(finalColor, 1.0);
   }
 `;
 
 const skyBoxFragmentShader = `
   uniform samplerCube skybox;
+  #include <t2_sky_paint>
 
   ${skyFragmentCommon}
 
   void main() {
     vec3 direction = skyRayDirection();
     // Sample skybox - Three.js CubeTexture with SRGBColorSpace auto-converts to linear
-    gl_FragColor = skyFragColor(textureCube(skybox, direction).rgb, direction);
+    vec4 paint = textureCube(skybox, skySampleDirection(direction));
+    vec3 source = solarRadiance(direction, skyWorldSpace ? paint.a : 0.0, true);
+    gl_FragColor = skyFragColor(exposeSkyPaint(paint.rgb + source, dot(direction, atmosphereSunDirection), skySunlight), direction);
   }
 `;
 
@@ -229,11 +260,15 @@ const skyBoxFragmentShader = `
  */
 const solidColorFragmentShader = `
   uniform vec3 skyColor;
+  uniform samplerCube skybox;
+  #include <t2_sky_paint>
 
   ${skyFragmentCommon}
 
   void main() {
-    gl_FragColor = skyFragColor(skyColor, skyRayDirection());
+    vec3 direction = skyRayDirection();
+    vec3 sky = skyWorldSpace ? exposeSkyPaint(textureCube(skybox, direction).rgb, dot(direction, atmosphereSunDirection), skySunlight) : skyColor;
+    gl_FragColor = skyFragColor(sky, direction);
   }
 `;
 
@@ -281,23 +316,20 @@ interface SkyDome {
  * to its view ray and paints the sky in that direction.
  */
 function createSkyDome(
+  engine: GameEngine,
   fragmentShader: string,
   skyUniforms: Record<string, IUniform>,
-  camera: Camera,
   fogState: FogState | undefined,
 ): SkyDome {
-  const geometry = new BufferGeometry();
-  geometry.setAttribute(
-    "position",
-    new BufferAttribute(new Float32Array([-1, -1, 0, 3, -1, 0, -1, 3, 0]), 3),
-  );
-  geometry.setAttribute(
-    "uv",
-    new BufferAttribute(new Float32Array([0, 0, 2, 0, 0, 2]), 2),
-  );
+  const triangle = acquireFullscreenTriangle(engine);
+  const camera = engine.cameras.active;
   const material = new ShaderMaterial({
     uniforms: {
       ...skyUniforms,
+      ...sunHazeUniforms,
+      ...skySunUniforms,
+      skySunlight: waterLightUniforms.waterSunColor,
+      ...volumeFogUniforms,
       fogColor: { value: fogState?.fogColor ?? NO_FOG_COLOR },
       enableFog: { value: !!fogState },
       inverseProjectionMatrix: { value: camera.projectionMatrixInverse },
@@ -310,7 +342,8 @@ function createSkyDome(
     depthWrite: false,
     depthTest: false,
   });
-  const mesh = new Mesh(geometry, material);
+  trackWeatherMaterial(material);
+  const mesh = new Mesh(triangle.geometry, material);
   mesh.renderOrder = -1000;
   mesh.frustumCulled = false;
   return {
@@ -322,7 +355,7 @@ function createSkyDome(
       updateSkyFrameUniforms(u, renderCamera, fog);
     },
     dispose() {
-      geometry.dispose();
+      triangle.release();
       material.dispose();
     },
   };
@@ -397,6 +430,7 @@ function startSkyBox(
   engine: GameEngine,
   parent: Object3D,
   materialList: string,
+  radiance: SkyRadiance,
   currentFog: () => FogState | undefined,
 ): () => void {
   let active = true;
@@ -416,17 +450,60 @@ function startSkyBox(
         assets.bindTextures(
           (textures) => {
             let current = true;
+            let releaseSky: Cleanup;
             const files = urls();
             void loadSharedCubeTexture(files, textures).then(
               (skyBox) => {
                 if (!current) return;
+                radiance.setSource(skyBox);
                 dome = createSkyDome(
+                  engine,
                   skyBoxFragmentShader,
-                  { skybox: { value: skyBox } },
-                  engine.cameras.active,
+                  {
+                    skybox: radiance.map,
+                    skyWorldSpace: radiance.worldSpace,
+                    skyPaintCurve: radiance.curve,
+                    allowSkySun: radiance.allowSun,
+                    skyHasCloudLayers: radiance.hasCloudLayers,
+                    skyPaintMode,
+                  },
                   currentFog(),
                 );
                 parent.add(dome.mesh);
+                releaseSky = combineCleanups(
+                  publishOutdoorSky(engine, skyBox, radiance),
+                  reaction(
+                    settingsStore,
+                    (settings) => selectSkyRendering(settings) !== "original",
+                    (enabled) => {
+                      if (!enabled) return;
+                      let enabledForSource = true;
+                      void import("../modern/skyPaintAnalysis")
+                        .then(({ skyPaintProfile }) => {
+                          if (!enabledForSource || radiance.source !== skyBox)
+                            return;
+                          const paint = skyPaintProfile(skyBox);
+                          radiance.curve.value.copy(paint.curve);
+                          radiance.horizon = paint.horizon;
+                          radiance.allowSun.value = paint.allowSun;
+                          engine.invalidate();
+                        })
+                        .catch((error: unknown) => {
+                          if (enabledForSource)
+                            log.warn(
+                              "Sky paint analysis unavailable: %o",
+                              error,
+                            );
+                        });
+                      return () => {
+                        enabledForSource = false;
+                        radiance.curve.value.set(0.18, 0, 0, 0);
+                        radiance.horizon = null;
+                        radiance.allowSun.value = false;
+                      };
+                    },
+                  ),
+                );
                 installedKey = files.join("\n");
                 engine.invalidate();
               },
@@ -437,7 +514,12 @@ function startSkyBox(
             );
             return () => {
               current = false;
+              releaseSky?.();
               installedKey = undefined;
+              radiance.setSource(null);
+              radiance.horizon = null;
+              radiance.allowSun.value = false;
+              radiance.curve.value.set(0.18, 0, 0, 0);
               if (dome) {
                 parent.remove(dome.mesh);
                 dome.dispose();
@@ -483,12 +565,20 @@ function startSolidColorSky(
   engine: GameEngine,
   parent: Object3D,
   skyColor: Color,
+  radiance: SkyRadiance,
   currentFog: () => FogState | undefined,
 ): () => void {
+  radiance.setSource(skyColor);
   const dome = createSkyDome(
+    engine,
     solidColorFragmentShader,
-    { skyColor: { value: skyColor } },
-    engine.cameras.active,
+    {
+      skyColor: { value: skyColor },
+      skybox: radiance.map,
+      skyWorldSpace: radiance.worldSpace,
+      skyPaintCurve: radiance.curve,
+      skyPaintMode,
+    },
     currentFog(),
   );
   parent.add(dome.mesh);
@@ -497,6 +587,7 @@ function startSolidColorSky(
       parent.remove(dome.mesh);
       dome.dispose();
     },
+    publishOutdoorSky(engine, skyColor, radiance),
     updateDomeEachFrame(engine, () => dome, currentFog),
   );
 }
@@ -608,11 +699,29 @@ export function createSkyView(
     ? createDynamicFog(engine, fogState, selectSceneFog(readSkyMode()))
     : null;
 
+  const solidLuma =
+    linearSkySolidColor.r * 0.2126 +
+    linearSkySolidColor.g * 0.7152 +
+    linearSkySolidColor.b * 0.0722;
+  const radiance = new SkyRadiance();
+  radiance.fog = fogState;
+  radiance.curve.value.set(
+    Math.max(0.025, solidLuma),
+    useSkyTextures ? 0 : Math.min(1, solidLuma / 0.11),
+    0,
+    0,
+  );
   const startSkyContent = () =>
     combineCleanups(
       materialList && useSkyTextures
-        ? startSkyBox(engine, root, materialList, currentFog)
-        : startSolidColorSky(engine, root, linearSkySolidColor, currentFog),
+        ? startSkyBox(engine, root, materialList, radiance, currentFog)
+        : startSolidColorSky(
+            engine,
+            root,
+            linearSkySolidColor,
+            radiance,
+            currentFog,
+          ),
       // Cloud layers render independently of skybox textures
       startCloudLayers(
         engine,
@@ -621,6 +730,7 @@ export function createSkyView(
         currentFog,
         () => skyData,
         skySourceTime,
+        radiance,
       ),
       () => engine.invalidate(),
     );
@@ -640,6 +750,14 @@ export function createSkyView(
     },
     dispose: combineCleanups(
       updateWeather,
+      reaction(
+        settingsStore,
+        (s) => s.horizonAtmosphere,
+        () => engine.invalidate(),
+      ),
+      reaction(settingsStore, selectSkyRendering, () => {
+        engine.invalidate();
+      }),
       () => fog?.dispose(),
       reaction(skyModeStore, selectSceneFog, (enabled) => {
         fog?.setEnabled(enabled);

@@ -67,31 +67,6 @@ function createTerrainShadowSampler(
     return 1;
   };
 }
-/**
- * Generate a terrain lightmap texture with smooth normals and ray-traced shadows.
- *
- * The key insight: banding occurs because vertex normals are computed from
- * discrete heightmap samples, creating discontinuities at grid boundaries.
- *
- * Solution: Compute normals from BILINEARLY INTERPOLATED heights at each
- * lightmap pixel. This produces smooth gradients because the interpolated
- * height surface is C0 continuous (no discontinuities).
- *
- * Shadows are computed by ray-marching through the heightmap toward the sun,
- * checking if the terrain blocks the light path. This avoids shadow acne
- * because it's a geometric intersection test, not a depth buffer comparison.
- *
- * Buildings are baked in too, via `occludedByInterior` — the engine does
- * the same thing at mission load (see terrainInteriorShadow.ts), and it is
- * why the ground needs no runtime shadow map.
- *
- * @param heightMap - Uint16 heightmap data (256x256)
- * @param sunDirection - Normalized sun direction vector (points FROM sun TO scene)
- * @param squareSize - World units per heightmap cell
- * @param origin - Three-space (x, z) of terrain cell (0, 0)
- * @param occludedByInterior - Building occlusion test in Three space, if any
- * @returns DataTexture with lighting intensity values (NdotL * shadow)
- */
 export interface TerrainLightmapBake {
   /** Lit immediately; shadows fill in as `step` is called. */
   texture: DataTexture;
@@ -99,15 +74,15 @@ export interface TerrainLightmapBake {
   step(budgetMs: number): boolean;
 }
 
-export function bakeTerrainLightmap(
+/** Prepare the terrain and sun inputs shared by bakes as buildings stream in.
+ * Normals use central differences of bilinear heights to avoid grid banding.
+ * Sun direction points from the sun toward the scene. */
+export function prepareTerrainLightmap(
   heightMap: Uint16Array,
   sunDirection: Vector3,
   squareSize: number,
-  origin: { x: number; z: number },
-  occludedByInterior?: ((x: number, y: number, z: number) => boolean) | null,
-): TerrainLightmapBake {
+) {
   const ceiling = maxWorldHeight(heightMap);
-  const started = performance.now();
   // TerrainBlock::getHeight wraps both axes. Use the same periodic surface
   // for the bake, including gradients and shadow rays across tile edges.
   const getInterpolatedHeight = (col: number, row: number): number => {
@@ -140,55 +115,75 @@ export function bakeTerrainLightmap(
     getInterpolatedHeight,
     ceiling,
   );
-  const lightmapData = new Uint8Array(LIGHTMAP_SIZE * LIGHTMAP_SIZE);
-  // Epsilon for gradient sampling (in heightmap units)
-  // Use 0.5 to sample across a reasonable distance for smooth gradients
-  const eps = 0.5;
-  /** Terrain-square coordinates and NdotL for one lightmap texel. */
-  function texel(lCol: number, lRow: number) {
-    // Texel centre in terrain-square units, matching Torque's relight():
-    // it starts half a texel into each square, not at the corner. With
-    // the stock 2 texels per square this is lCol / 2 + 0.25.
-    const col = (lCol + 0.5) / LIGHTMAP_TEXELS_PER_SQUARE;
-    const row = (lRow + 0.5) / LIGHTMAP_TEXELS_PER_SQUARE;
-    const surfaceHeight = getInterpolatedHeight(col, row);
-    // Gradient by central differences on the interpolated heights, which
-    // is what keeps the shading free of the banding that discrete vertex
-    // normals produce.
-    const hL = getInterpolatedHeight(col - eps, row);
-    const hR = getInterpolatedHeight(col + eps, row);
-    const hU = getInterpolatedHeight(col, row - eps);
-    const hD = getInterpolatedHeight(col, row + eps);
-    const dCol = (hR - hL) / (2 * eps);
-    const dRow = (hD - hU) / (2 * eps);
-    // World-space normal, matching displaceTerrainAndComputeNormals:
-    // after the geometry rotations U (col) is +Z and V (row) is +X.
-    const nx = -dRow;
-    const ny = squareSize;
-    const nz = -dCol;
-    const len = Math.sqrt(nx * nx + ny * ny + nz * nz);
-    const NdotL = Math.max(
-      0,
-      (nx / len) * lightDir.x +
-        (ny / len) * lightDir.y +
-        (nz / len) * lightDir.z,
-    );
-    return { col, row, surfaceHeight, NdotL };
-  }
-
-  // Pass one, immediately: unshadowed NdotL, so the ground is lit correctly
-  // from the first frame. Shadows are the expensive part and are refined in
-  // `step` rather than blocking the load. Surface heights are kept so the
-  // second pass does not have to sample the gradient all over again.
-  const surfaceHeights = new Float32Array(LIGHTMAP_SIZE * LIGHTMAP_SIZE);
-  for (let lRow = 0; lRow < LIGHTMAP_SIZE; lRow++) {
-    for (let lCol = 0; lCol < LIGHTMAP_SIZE; lCol++) {
-      const index = lRow * LIGHTMAP_SIZE + lCol;
-      const { surfaceHeight, NdotL } = texel(lCol, lRow);
-      surfaceHeights[index] = surfaceHeight;
-      lightmapData[index] = NdotL * 255;
+  const texels = LIGHTMAP_SIZE * LIGHTMAP_SIZE;
+  // Lightmap texel centers use dyadic offsets on a fixed-point heightfield.
+  // Their bilinear heights are exact in Float32 at the 2x sample rate.
+  const surfaceHeights = new Float32Array(texels);
+  for (let row = 0; row < LIGHTMAP_SIZE; row++) {
+    for (let col = 0; col < LIGHTMAP_SIZE; col++) {
+      surfaceHeights[row * LIGHTMAP_SIZE + col] = getInterpolatedHeight(
+        texelCenter(col),
+        texelCenter(row),
+      );
     }
   }
+  // Reuse the interpolated heights for central differences half a square away.
+  const unshadowed = new Uint8Array(texels);
+  const gradientStep = LIGHTMAP_TEXELS_PER_SQUARE / 2;
+  for (let row = 0; row < LIGHTMAP_SIZE; row++) {
+    const index = row * LIGHTMAP_SIZE;
+    const up = ((row - gradientStep) & LIGHTMAP_MASK) * LIGHTMAP_SIZE;
+    const down = ((row + gradientStep) & LIGHTMAP_MASK) * LIGHTMAP_SIZE;
+    for (let col = 0; col < LIGHTMAP_SIZE; col++) {
+      const left = (col - gradientStep) & LIGHTMAP_MASK;
+      const right = (col + gradientStep) & LIGHTMAP_MASK;
+      // Terrain rows map to world X, columns to world Z.
+      const nx = -(surfaceHeights[down + col] - surfaceHeights[up + col]);
+      const nz = -(
+        surfaceHeights[index + right] - surfaceHeights[index + left]
+      );
+      const len = Math.sqrt(nx * nx + squareSize * squareSize + nz * nz);
+      unshadowed[index + col] =
+        255 *
+        Math.max(
+          0,
+          (nx / len) * lightDir.x +
+            (squareSize / len) * lightDir.y +
+            (nz / len) * lightDir.z,
+        );
+    }
+  }
+  return {
+    squareSize,
+    surfaceHeights,
+    unshadowed,
+    getInterpolatedHeight,
+    sampleTerrainShadow,
+    // Cache completed center rays even if an interior invalidates an in-progress bake.
+    terrainVisibility: new Int8Array(texels),
+  };
+}
+
+function texelCenter(index: number): number {
+  return (index + 0.5) / LIGHTMAP_TEXELS_PER_SQUARE;
+}
+
+/** Start with direct sunlight and progressively refine terrain and building shadows. */
+export function bakeTerrainLightmap(
+  source: ReturnType<typeof prepareTerrainLightmap>,
+  origin: { x: number; z: number },
+  occludedByInterior?: ((x: number, y: number, z: number) => boolean) | null,
+): TerrainLightmapBake {
+  const started = performance.now();
+  const {
+    squareSize,
+    surfaceHeights,
+    unshadowed,
+    getInterpolatedHeight,
+    sampleTerrainShadow,
+    terrainVisibility,
+  } = source;
+  const lightmapData = unshadowed.slice();
 
   const texture = new DataTexture(
     lightmapData,
@@ -208,13 +203,11 @@ export function bakeTerrainLightmap(
   texture.minFilter = LinearFilter;
   texture.needsUpdate = true;
 
-  /** Lit (1) or shadowed (0) at a point, terrain first then buildings. */
-  function sampleShadow(
+  function sampleInteriorShadow(
     col: number,
     row: number,
     surfaceHeight: number,
   ): number {
-    if (sampleTerrainShadow(col, row, surfaceHeight) === 0) return 0;
     if (!occludedByInterior) return 1;
     // Columns index world +Z and rows index world +X.
     const worldX = origin.x + row * squareSize;
@@ -230,18 +223,23 @@ export function bakeTerrainLightmap(
   // splits a lexel at an edge ($pref::sceneLighting::terrainAllowLexelSplits).
   // Both phases are geometric visibility tests, so neither can produce the
   // acne or the bias-driven separation a shadow map does.
-  const unshadowed = Uint8Array.from(lightmapData);
   const lit = new Uint8Array(LIGHTMAP_SIZE * LIGHTMAP_SIZE);
   /** Subsamples per axis for a texel on a shadow edge. */
   const EDGE_SAMPLES = 4;
 
   function samplePhaseRow(lRow: number): void {
+    const row = texelCenter(lRow);
     for (let lCol = 0; lCol < LIGHTMAP_SIZE; lCol++) {
       const index = lRow * LIGHTMAP_SIZE + lCol;
       if (unshadowed[index] === 0) continue; // faces away from the sun
-      const col = (lCol + 0.5) / LIGHTMAP_TEXELS_PER_SQUARE;
-      const row = (lRow + 0.5) / LIGHTMAP_TEXELS_PER_SQUARE;
-      const shadow = sampleShadow(col, row, surfaceHeights[index]);
+      const col = texelCenter(lCol);
+      const height = surfaceHeights[index];
+      let terrain = terrainVisibility[index];
+      if (terrain === 0) {
+        terrain = sampleTerrainShadow(col, row, height) ? 1 : -1;
+        terrainVisibility[index] = terrain;
+      }
+      const shadow = terrain > 0 ? sampleInteriorShadow(col, row, height) : 0;
       lit[index] = shadow;
       if (shadow === 0) lightmapData[index] = 0;
     }
@@ -273,7 +271,9 @@ export function bakeTerrainLightmap(
             (lCol + (sCol + 0.5) / EDGE_SAMPLES) / LIGHTMAP_TEXELS_PER_SQUARE;
           const row =
             (lRow + (sRow + 0.5) / EDGE_SAMPLES) / LIGHTMAP_TEXELS_PER_SQUARE;
-          visible += sampleShadow(col, row, getInterpolatedHeight(col, row));
+          const height = getInterpolatedHeight(col, row);
+          if (sampleTerrainShadow(col, row, height))
+            visible += sampleInteriorShadow(col, row, height);
         }
       }
       lightmapData[index] =

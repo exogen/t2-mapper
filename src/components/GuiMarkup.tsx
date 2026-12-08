@@ -1,5 +1,6 @@
 import React, { useMemo } from "react";
 import { useStore } from "zustand";
+import { selectHdTexturesEnabled } from "../graphicsSettings";
 import { settingsStore } from "../state/settingsStore";
 import { guiTextureToUrl } from "../loaders";
 import styles from "./GuiMarkup.module.css";
@@ -232,8 +233,9 @@ function nodeToJsx(node: Node): React.ReactNode {
 // Bitmap rendering
 
 function GuiBitmap({ name }: { name: string }) {
-  const hdTexturesEnabled = useStore(settingsStore, (s) => s.hdTexturesEnabled);
-  const url = guiTextureToUrl(name, hdTexturesEnabled);
+  const url = useStore(settingsStore, (state) =>
+    guiTextureToUrl(name, selectHdTexturesEnabled(state)),
+  );
   if (url) {
     return <img src={url} alt="" className={styles.Bitmap} />;
   }

@@ -1,5 +1,9 @@
 import { createLogger } from "../logger";
 import { getClassTypeMask, TYPE_MASKS } from "./classHierarchy";
+import {
+  missionMountShapePath,
+  type MissionMountTable,
+} from "./missionMountData";
 import type { TorqueObject, TorqueRuntime } from "./types";
 import {
   composeThreeTransforms,
@@ -8,18 +12,14 @@ import {
   threeToMisPosition,
   threeToTransformString,
   transformStringToThree,
-  type Quat,
-  type Vec3,
 } from "./vecMath";
-import { getMountTransforms, type MountTransformTable } from "../manifest";
 import { registerSkyMethods } from "./skyMethods";
 import { registerWeatherMethods } from "./weatherMethods";
 
 const log = createLogger("engineMethods");
 
 export interface EngineStubOptions {
-  /** Mount-node transform table; injectable for tests. */
-  mountTransforms?: MountTransformTable;
+  mountTransforms?: MissionMountTable;
 }
 
 function toU32(value: any): number {
@@ -45,7 +45,6 @@ export function registerEngineStubs(
   registerSkyMethods(runtime);
   const reg = runtime.$.registerMethod.bind(runtime.$);
   const regFn = runtime.$.registerFunction.bind(runtime.$);
-  const mountTransforms = options.mountTransforms ?? getMountTransforms();
 
   function getDatablockOf(this_: TorqueObject): TorqueObject | undefined {
     const dbName = this_.datablock;
@@ -242,36 +241,27 @@ export function registerEngineStubs(
   );
   reg("ShapeBase", "isMounted", (this_) => (this_._mountedTo ? 1 : 0));
 
-  // ---- Mount slot transforms (from the generated GLB node table) ----
+  // ---- Mount slot transforms ----
 
   const warnedShapes = new Set<string>();
   reg("ShapeBase", "getSlotTransform", (this_, slot) => {
     const objTransform = objectFieldsToThree(this_);
     const db = getDatablockOf(this_);
-    const shapeFile = String(db?.shapefile ?? "");
-    const key = shapeFile
-      .replace(/\\/g, "/")
-      .split("/")
-      .pop()!
-      .replace(/\.[^.]*$/, "")
-      .toLowerCase();
-    const mount = mountTransforms[key]?.[`mount${Number(slot) || 0}`];
+    const path = missionMountShapePath(String(db?.shapefile ?? ""));
+    const mountSlot = Number(slot) || 0;
+    const mount = options.mountTransforms?.[path]?.[`mount${mountSlot}`];
     if (!mount) {
-      if (key && !warnedShapes.has(key)) {
-        warnedShapes.add(key);
+      if (path && !warnedShapes.has(path)) {
+        warnedShapes.add(path);
         log.warn(
           "getSlotTransform: no mount%d node for shape %s; using object transform",
-          Number(slot) || 0,
-          key,
+          mountSlot,
+          path,
         );
       }
       return threeToTransformString(objTransform);
     }
-    const world = composeThreeTransforms(objTransform, {
-      position: mount.position as Vec3,
-      quaternion: mount.rotation as Quat,
-    });
-    return threeToTransformString(world);
+    return threeToTransformString(composeThreeTransforms(objTransform, mount));
   });
 
   // ---- Animation thread methods (ShapeBase) ----

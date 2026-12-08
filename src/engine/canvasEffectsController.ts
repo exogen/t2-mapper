@@ -1,15 +1,17 @@
 import type { Camera, Scene, WebGLRenderer } from "three";
 import { createLogger } from "../logger";
 import {
-  hasSelectedGraphicsEffects,
-  hasVisibleGraphicsEffects,
+  hasSceneToneMapping,
+  hasSelectedPostEffects,
+  hasVisiblePostEffects,
   type GraphicsEffects,
-  type GraphicsEffectsStore,
-} from "../state/graphicsEffectsStore";
+  GRAPHICS_EFFECT_KEYS,
+} from "../graphicsSettings";
+import type { GraphicsEffectsStore } from "../state/graphicsEffectsStore";
 import { ColorGradeLutCache } from "./colorGradeLutCache";
 import { EffectPipelineOwner } from "./effectPipelineOwner";
-import { GRAPHICS_EFFECT_KEYS } from "../graphicsEffects";
 import { runOwnedCleanups } from "./runOwnedCleanups";
+import { renderSceneWithToneMapping } from "./sceneToneMapping";
 
 type EffectsModule = Pick<
   typeof import("./gamePostProcessing"),
@@ -25,6 +27,8 @@ function sameSelection(a: GraphicsEffects | undefined, b: GraphicsEffects) {
   if (
     !a ||
     a.enabled !== b.enabled ||
+    a.toneMapping !== b.toneMapping ||
+    a.adjustments !== b.adjustments ||
     a.colorGrade !== b.colorGrade ||
     a.gradeIntensity !== b.gradeIntensity
   )
@@ -106,6 +110,12 @@ export class CanvasEffectsController {
     } finally {
       if (pipeline) this.pipeline.endRender();
     }
+    // A scene curve alone needs no capture or full-screen passes. It also
+    // remains visible while an optional LUT or effects module is loading.
+    const toneOnly =
+      !composed && settings.enabled && hasSceneToneMapping(settings);
+    if (toneOnly)
+      renderSceneWithToneMapping(this.renderer, this.scene, camera, settings);
     // A synchronous store switch during rendering must not acknowledge a new
     // clip's first frame using the previous owner's completed composition.
     const current = this.settings;
@@ -114,10 +124,11 @@ export class CanvasEffectsController {
       sameSelection(current, settings) &&
       current?.awaitingFirstFrame &&
       (current.gradeStatus === "error" ||
-        (composed && current.gradeStatus === "idle"))
+        ((composed || (toneOnly && !this.visible)) &&
+          current.gradeStatus === "idle"))
     )
       store.setState({ awaitingFirstFrame: false });
-    return composed;
+    return composed || toneOnly;
   }
 
   resize(): void {
@@ -158,9 +169,9 @@ export class CanvasEffectsController {
     if (settings.colorGrade !== this.settings?.colorGrade)
       this.lutCache.clear();
     this.settings = settings;
-    this.visible = settings.enabled && hasVisibleGraphicsEffects(settings);
+    this.visible = settings.enabled && hasVisiblePostEffects(settings);
     this.pipeline.setActive(
-      settings.enabled && hasSelectedGraphicsEffects(settings),
+      settings.enabled && hasSelectedPostEffects(settings),
     );
     if (this.disposed || this.store !== store || this.settings !== settings)
       return;

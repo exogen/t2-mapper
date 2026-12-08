@@ -13,16 +13,22 @@ import {
   selectIffVisibilityTarget,
 } from "../state/iffView";
 import { graphicsEffectsStore } from "../state/graphicsEffectsStore";
+import {
+  isModernFeatureEnabled,
+  selectOriginalDIFLightmap,
+  selectTerrainMapView,
+} from "../graphicsSettings";
 import { settingsStore } from "../state/settingsStore";
 import { streamPlaybackStore } from "../state/streamPlaybackStore";
-import { setDTSCullCamera } from "../dts/dtsModel";
+import { setDTSCullCamera, withDTSShadowCasters } from "../dts/dtsModel";
 import { flushTransformChanges } from "../transformChanges";
-import { registerShadowRenderer } from "./shadowControl";
+import { prepareSunShadowCull, registerShadowRenderer } from "./shadowControl";
 import { runOwnedCleanups } from "./runOwnedCleanups";
 import type { GameEngine } from "./gameEngine";
 import { attachEngineDiagnostics } from "../diagnostics/browserDiagnostics";
 import { CanvasEffectsController } from "./canvasEffectsController";
 import { reaction } from "./storeReaction";
+import { bindCanvasWeather } from "./weatherShaders";
 
 /** Frames an invalidate() keeps the on-demand loop running for, at most. */
 const MAX_PENDING_FRAMES = 60;
@@ -117,6 +123,7 @@ export function mountEngineCanvas(
     (state) => state.playbackEffects ?? graphicsEffectsStore,
     (store) => effects.setStore(store),
   );
+  const weather = bindCanvasWeather(invalidate);
   // Pauses while the page is hidden.
   const timer = new Timer();
   timer.connect(document);
@@ -136,12 +143,41 @@ export function mountEngineCanvas(
     if (!contextLost) {
       // The command circuit can switch cameras mid-frame.
       const camera = engine.cameras.active;
-      setDTSCullCamera(camera);
+      const shadowCull = prepareSunShadowCull(renderer, camera);
+      setDTSCullCamera(camera, shadowCull);
+      const shadowMap = renderer.shadowMap;
+      const renderShadows = shadowMap.render;
+      if (shadowCull) {
+        shadowMap.render = (lights, shadowScene, viewCamera) => {
+          const render = () =>
+            renderShadows.call(shadowMap, lights, shadowScene, viewCamera);
+          if (shadowScene === scene && viewCamera === camera)
+            withDTSShadowCasters(render);
+          else render();
+        };
+      }
+      const bindWeather = weather.bind;
       try {
-        if (!effects.render(camera, frame.delta))
+        bindWeather?.(engine);
+        // Display material data without the viewer's colour grade or bloom.
+        // A playing clip owns its own effects and first-frame lifecycle.
+        const settings = settingsStore.getState();
+        const clipEffects = clipStore.getState().playbackEffects;
+        const inspectLightmap = selectOriginalDIFLightmap(settings);
+        const inspectingTerrain =
+          selectTerrainMapView(settings) !== "shaded" && !clipEffects;
+        if (inspectLightmap && clipEffects?.getState().awaitingFirstFrame)
+          effects.render(camera, frame.delta);
+        if (
+          inspectLightmap ||
+          inspectingTerrain ||
+          !effects.render(camera, frame.delta)
+        )
           renderer.render(scene, camera);
       } finally {
+        if (shadowCull) shadowMap.render = renderShadows;
         setDTSCullCamera(null);
+        bindWeather?.();
       }
     }
     engine.endFrame();
@@ -196,6 +232,11 @@ export function mountEngineCanvas(
   const unsubscribe = settingsStore.subscribe((state, previous) => {
     if (
       state.renderOnDemand !== previous.renderOnDemand ||
+      state.animationEnabled !== previous.animationEnabled ||
+      selectOriginalDIFLightmap(state) !==
+        selectOriginalDIFLightmap(previous) ||
+      isModernFeatureEnabled(state, "modernRain") !==
+        isModernFeatureEnabled(previous, "modernRain") ||
       state.fpsLimit !== previous.fpsLimit ||
       state.showIffs !== previous.showIffs ||
       state.iffMaxDistance !== previous.iffMaxDistance ||
@@ -264,6 +305,7 @@ export function mountEngineCanvas(
         () => observer.disconnect(),
         unsubscribe,
         unsubscribeIffFollow,
+        weather.stop,
         stopEffects,
         () => effects.dispose(),
         () => flushTransformChanges(scene),

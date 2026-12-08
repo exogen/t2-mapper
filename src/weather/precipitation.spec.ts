@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { modernRainDensity } from "./data";
 import {
   PrecipitationSimulation,
   precipitationPercentage,
@@ -36,6 +37,33 @@ function rain(
     ...overrides,
   };
 }
+
+describe("modern rain density", () => {
+  it("preserves authored differences in drop count and field size", () => {
+    expect(modernRainDensity(rain({ maxDrops: 2000 }), 0)).toBe(1);
+    expect(modernRainDensity(rain({ maxDrops: 400 }), 0)).toBe(0.2);
+    expect(
+      modernRainDensity(rain({ maxDrops: 2000, maxRadius: 200 }), 0),
+    ).toBeCloseTo(0.064);
+    expect(modernRainDensity(rain({ enabled: false }), 0)).toBe(0);
+  });
+
+  it("interpolates storm spawns while respecting the separate draw bound", () => {
+    const config = rain({
+      maxDrops: 2000,
+      drawCount: 1200,
+      storm: {
+        startTime: 10,
+        duration: 10,
+        startPercentage: 0,
+        endPercentage: 1,
+      },
+    });
+    expect(modernRainDensity(config, 10)).toBe(0);
+    expect(modernRainDensity(config, 15)).toBe(0.5);
+    expect(modernRainDensity(config, 25)).toBe(0.6);
+  });
+});
 
 describe("retail precipitation simulation", () => {
   it("uses native per-draw speeds while playback scale controls motion", () => {

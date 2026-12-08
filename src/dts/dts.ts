@@ -115,7 +115,10 @@ function readMaterials(r: DTSStream, version: number): DTSMaterialData[] {
   return materials;
 }
 
-function emptyShape(version: number, exporterVersion: number): DTSShapeData {
+export function createDTSShapeData(
+  version: number,
+  exporterVersion: number,
+): DTSShapeData {
   return {
     version,
     exporterVersion,
@@ -527,7 +530,7 @@ export function parseDTS(buffer: ArrayBuffer): DTSShapeData {
     version = header & 255;
   if (version < 15 || version > 26)
     r.fail(`unsupported DTS version ${version}; expected 15–26`);
-  const shape = emptyShape(version, header >>> 16);
+  const shape = createDTSShapeData(version, header >>> 16);
   if (version < 19) readOldShape(r, shape);
   else readModernShape(r, shape);
   if (version >= 19 && version < 22)

@@ -1,8 +1,11 @@
 import { Group, type Object3D } from "three";
+import { shallow } from "zustand/shallow";
+import { selectTexturePreferences } from "../graphicsSettings";
 import { gameEntityStore, selectSceneEntities } from "../state/gameEntityStore";
 import type {
   GameEntity,
   PositionedEntity,
+  PrecipitationEntity,
   RenderType,
 } from "../state/gameEntityTypes";
 import { streamPlaybackStore } from "../state/streamPlaybackStore";
@@ -12,6 +15,7 @@ import { markTransformChanged } from "../transformChanges";
 import { objectMountSlot } from "../world/placement";
 import type { MountPoints } from "./shapeMounts";
 import type { GameEngine } from "./gameEngine";
+import { dryRainConfig, needsDryRainField } from "../state/rainPreview";
 import { runOwnedCleanups } from "./runOwnedCleanups";
 
 export type EntityViewDisposalReason =
@@ -223,6 +227,22 @@ export class EntityViewRegistry {
 export function installEntityViews(engine: GameEngine): () => void {
   const { entities } = engine;
   let sceneRevision = gameEntityStore.getState().sceneRevision;
+  const previewField: PrecipitationEntity = {
+    id: "preview:rain",
+    className: "Precipitation",
+    renderType: "Precipitation",
+    precipitation: dryRainConfig,
+  };
+  let sceneEntities: readonly GameEntity[] = [];
+  const sync = () => {
+    const preview =
+      sceneEntities.length > 0 &&
+      needsDryRainField(engine.rainPreview.getState());
+    entities.sync(
+      preview ? [...sceneEntities, previewField] : sceneEntities,
+      engine,
+    );
+  };
   const releaseScene = () =>
     runOwnedCleanups([
       () => entities.dispose(),
@@ -231,12 +251,29 @@ export function installEntityViews(engine: GameEngine): () => void {
   streamPlaybackStore.setState({ root: entities.root });
   return combineCleanups(
     releaseScene,
+    engine.rainPreview.subscribe((next, previous) => {
+      if (
+        next.parameters === previous.parameters &&
+        next.motion === previous.motion
+      )
+        return;
+      if (next.fieldId === null) {
+        const needsField = sceneEntities.length > 0 && needsDryRainField(next);
+        if (needsField !== Boolean(entities.get(previewField.id))) sync();
+      }
+      engine.invalidate();
+    }),
     settingsStore.subscribe(
-      (state) => state.hdTexturesEnabled,
-      () => {
-        engine.sceneAssets.refreshTextures();
+      selectTexturePreferences,
+      (next, previous) => {
+        // A base texture can keep its URL while its companion maps change format.
+        const rebind =
+          next.loadKtx2Textures !== previous.loadKtx2Textures ||
+          next.loadWebpTextures !== previous.loadWebpTextures;
+        engine.sceneAssets.refreshTextures({ rebind });
         engine.invalidate();
       },
+      { equalityFn: shallow },
     ),
     engine.withHost(({ scene }) => {
       scene.add(entities.root);
@@ -249,11 +286,29 @@ export function installEntityViews(engine: GameEngine): () => void {
         revision: state.sceneRevision,
       }),
       ({ list, revision }) => {
-        if (sceneRevision !== revision) {
+        const newScene = sceneRevision !== revision;
+        if (newScene) {
           sceneRevision = revision;
           releaseScene();
         }
-        entities.sync(list, engine);
+        sceneEntities = list;
+        const fieldId =
+          list.find(
+            (entity) =>
+              entity.renderType === "Precipitation" &&
+              entity.precipitation.type === 0 &&
+              !entity.hidden &&
+              !entity.debugHidden,
+          )?.id ?? null;
+        if (newScene || fieldId !== engine.rainPreview.getState().fieldId) {
+          engine.rainPreview.setState({
+            ...(newScene
+              ? engine.rainPreview.getInitialState()
+              : { mapPercentage: 0, mapConfig: dryRainConfig }),
+            fieldId,
+          });
+        }
+        sync();
       },
       (a, b) => a.revision === b.revision && sameEntities(a.list, b.list),
     ),

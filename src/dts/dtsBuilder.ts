@@ -42,6 +42,8 @@ import {
 } from "./dtsTypes";
 
 export interface DTSBuildOptions {
+  /** glTF supplies the visible scene. DTS still owns mount nodes, bounds and collision. */
+  companionScene?: Object3D;
   /** Eager expansion is useful for offline inspection and regression comparisons. */
   lazy?: boolean;
   /** Resolve/load textures separately from binary parsing. Returning null is
@@ -66,7 +68,7 @@ export function disposeDTSModel(
     ...extraRoots,
   ])
     root.traverse((node) => {
-      if (!(node instanceof Mesh)) return;
+      if (!(node instanceof Mesh) || node.userData.companionMesh) return;
       geometries.add(node.geometry);
       for (const material of Array.isArray(node.material)
         ? node.material
@@ -94,8 +96,8 @@ export function buildDTS(
   scene.decalFrames = Array.from(
     shape.decalStates.subarray(0, shape.decals.length),
   );
-  const materials = shape.materials.map((m, i) =>
-    createDTSMaterial(m, options.texture?.(m.name, i) ?? null),
+  const materials = (options.companionScene ? [] : shape.materials).map(
+    (m, i) => createDTSMaterial(m, options.texture?.(m.name, i) ?? null),
   );
   for (let i = 0; i < materials.length; i++) {
     const material = materials[i],
@@ -280,114 +282,122 @@ export function buildDTS(
     };
     branches.push(branch);
   };
-  for (let i = 0; i < shape.objects.length; i++) {
-    const source = shape.objects[i];
-    const subShapeIndex = shape.subShapes.findIndex(
-      (s) => i >= s.firstObject && i < s.firstObject + s.numObjects,
-    );
-    for (let meshIndex = 0; meshIndex < source.numMeshes; meshIndex++) {
-      const details = shape.details.flatMap((d, index) =>
-        d.subShape === subShapeIndex && d.objectDetail === meshIndex
-          ? [index]
-          : [],
+  if (options.companionScene) scene.add(options.companionScene);
+  else {
+    for (let i = 0; i < shape.objects.length; i++) {
+      const source = shape.objects[i];
+      const subShapeIndex = shape.subShapes.findIndex(
+        (s) => i >= s.firstObject && i < s.firstObject + s.numObjects,
       );
-      addMesh(
-        shape.meshes[source.startMeshIndex + meshIndex],
-        i,
-        details,
-        shape.names[source.nameIndex],
-      );
+      for (let meshIndex = 0; meshIndex < source.numMeshes; meshIndex++) {
+        const details = shape.details.flatMap((d, index) =>
+          d.subShape === subShapeIndex && d.objectDetail === meshIndex
+            ? [index]
+            : [],
+        );
+        addMesh(
+          shape.meshes[source.startMeshIndex + meshIndex],
+          i,
+          details,
+          shape.names[source.nameIndex],
+        );
+      }
     }
-  }
-  // DTS <23 keeps skins outside the object mesh table. Preserve every detail.
-  let legacyObjectIndex = -1;
-  for (
-    let detailIndex = 0;
-    detailIndex < shape.skinDetails.length;
-    detailIndex++
-  ) {
-    const { first, count } = shape.skinDetails[detailIndex];
-    for (let i = first; i < first + count; i++) {
-      const object = new DTSObject();
-      object.name = `__dts_skin_${i}_${detailIndex}`;
-      object.objectIndex = legacyObjectIndex--;
-      scene.add(object);
-      addMesh(shape.meshes[i], object.objectIndex, [detailIndex], `skin_${i}`);
+    // DTS <23 keeps skins outside the object mesh table. Preserve every detail.
+    let legacyObjectIndex = -1;
+    for (
+      let detailIndex = 0;
+      detailIndex < shape.skinDetails.length;
+      detailIndex++
+    ) {
+      const { first, count } = shape.skinDetails[detailIndex];
+      for (let i = first; i < first + count; i++) {
+        const object = new DTSObject();
+        object.name = `__dts_skin_${i}_${detailIndex}`;
+        object.objectIndex = legacyObjectIndex--;
+        scene.add(object);
+        addMesh(
+          shape.meshes[i],
+          object.objectIndex,
+          [detailIndex],
+          `skin_${i}`,
+        );
+      }
     }
-  }
-  // Decals reuse the target's frame buffers and have their own UV projection.
-  for (let i = 0; i < shape.decals.length; i++) {
-    const decal = shape.decals[i],
-      target = shape.objects[decal.objectIndex];
-    if (!target) continue;
-    for (let level = 0; level < decal.numMeshes; level++) {
-      const source = shape.meshes[decal.startMeshIndex + level];
-      if (!source.decal?.texgenS.length || !source.indices.length) continue;
-      // Decals use the same packed material field as ordinary primitives
-      // (TSMesh::setMaterial / FUN_006a67d0).
-      const materialIndex =
-        source.decal.materialIndex & DTSPrimitiveFlags.NoMaterial
-          ? -1
-          : source.decal.materialIndex & DTSPrimitiveFlags.MaterialMask;
-      const targetMesh = shape.meshes[target.startMeshIndex + level];
-      if (!targetMesh || targetMesh.type === DTSMeshType.Null) continue;
-      const subShape = shape.subShapes.findIndex(
-        (s) => i >= s.firstDecal && i < s.firstDecal + s.numDecals,
-      );
-      const detailIndices = shape.details.flatMap((d, index) =>
-        d.subShape === subShape && d.objectDetail === level ? [index] : [],
-      );
-      let template: DTSDetail | undefined;
-      branches.push({
-        objectIndex: decal.objectIndex,
-        detailIndices,
-        decalIndex: i,
-        create: () => {
-          if (template) return template;
-          const { geometry: base, frames: targetFrames } =
-            getGeometry(targetMesh);
-          const geometry = shareDTSGeometry(base);
-          geometry.clearGroups();
-          geometry.morphAttributes = {};
-          geometry.setAttribute(
-            "uv",
-            new BufferAttribute(
-              new Float32Array(base.getAttribute("position").count * 2),
-              2,
-            ),
-          );
-          const frames = {
-            ...targetFrames,
-            triangles: source.primitives.map((p) => dtsTriangles(source, p)),
-          };
-          const material =
-            materials[materialIndex]?.clone() ?? new DTSMaterial();
-          // TSDecalMesh::initDecalMaterials (Tribes2.exe FUN_006ae090).
-          material.polygonOffset = true;
-          material.polygonOffsetFactor = -2;
-          material.polygonOffsetUnits = -2;
-          const mesh = new DTSMesh(geometry, material);
-          mesh.name = shape.names[decal.nameIndex];
-          mesh.binding = {
-            source,
-            frames,
-            detailIndices,
-            objectIndex: decal.objectIndex,
-            materialIndex,
-            decalIndex: i,
-          };
-          const detail = new DTSDetail();
-          templates.push(detail);
-          detail.visible =
-            detailIndices.includes(0) &&
-            shape.details[0]?.size >= 0 &&
-            (scene.decalFrames[i] ?? -1) >= 0;
-          detail.add(mesh);
-          template = detail;
-          mesh.visible = true;
-          return detail;
-        },
-      });
+    // Decals reuse the target's frame buffers and have their own UV projection.
+    for (let i = 0; i < shape.decals.length; i++) {
+      const decal = shape.decals[i],
+        target = shape.objects[decal.objectIndex];
+      if (!target) continue;
+      for (let level = 0; level < decal.numMeshes; level++) {
+        const source = shape.meshes[decal.startMeshIndex + level];
+        if (!source.decal?.texgenS.length || !source.indices.length) continue;
+        // Decals use the same packed material field as ordinary primitives
+        // (TSMesh::setMaterial / FUN_006a67d0).
+        const materialIndex =
+          source.decal.materialIndex & DTSPrimitiveFlags.NoMaterial
+            ? -1
+            : source.decal.materialIndex & DTSPrimitiveFlags.MaterialMask;
+        const targetMesh = shape.meshes[target.startMeshIndex + level];
+        if (!targetMesh || targetMesh.type === DTSMeshType.Null) continue;
+        const subShape = shape.subShapes.findIndex(
+          (s) => i >= s.firstDecal && i < s.firstDecal + s.numDecals,
+        );
+        const detailIndices = shape.details.flatMap((d, index) =>
+          d.subShape === subShape && d.objectDetail === level ? [index] : [],
+        );
+        let template: DTSDetail | undefined;
+        branches.push({
+          objectIndex: decal.objectIndex,
+          detailIndices,
+          decalIndex: i,
+          create: () => {
+            if (template) return template;
+            const { geometry: base, frames: targetFrames } =
+              getGeometry(targetMesh);
+            const geometry = shareDTSGeometry(base);
+            geometry.clearGroups();
+            geometry.morphAttributes = {};
+            geometry.setAttribute(
+              "uv",
+              new BufferAttribute(
+                new Float32Array(base.getAttribute("position").count * 2),
+                2,
+              ),
+            );
+            const frames = {
+              ...targetFrames,
+              triangles: source.primitives.map((p) => dtsTriangles(source, p)),
+            };
+            const material =
+              materials[materialIndex]?.clone() ?? new DTSMaterial();
+            // TSDecalMesh::initDecalMaterials (Tribes2.exe FUN_006ae090).
+            material.polygonOffset = true;
+            material.polygonOffsetFactor = -2;
+            material.polygonOffsetUnits = -2;
+            const mesh = new DTSMesh(geometry, material);
+            mesh.name = shape.names[decal.nameIndex];
+            mesh.binding = {
+              source,
+              frames,
+              detailIndices,
+              objectIndex: decal.objectIndex,
+              materialIndex,
+              decalIndex: i,
+            };
+            const detail = new DTSDetail();
+            templates.push(detail);
+            detail.visible =
+              detailIndices.includes(0) &&
+              shape.details[0]?.size >= 0 &&
+              (scene.decalFrames[i] ?? -1) >= 0;
+            detail.add(mesh);
+            template = detail;
+            mesh.visible = true;
+            return detail;
+          },
+        });
+      }
     }
   }
   scene.branches = branches;

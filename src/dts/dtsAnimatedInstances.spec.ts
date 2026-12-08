@@ -244,7 +244,7 @@ describe("animated DTS instancing", () => {
     const { pool, shapes, bodies, prepare } = fixture();
     prepare();
     const capacity = 4;
-    const attributes = capacity * (16 + 4 + 4 + 3 + 3 + 3) * 4;
+    const attributes = capacity * (16 + 4 + 3 + 3 + 3 + 3) * 4;
     const bones = capacity * bodies[0].skeleton.bones.length * 16 * 4;
     const initial = pool.getMemoryMetrics();
     expect(initial).toMatchObject({
@@ -514,7 +514,7 @@ describe("animated DTS instancing", () => {
     expect(draw.instanceMatrix.count).toBeGreaterThanOrEqual(22);
     expect(pool.getMemoryMetrics()).toMatchObject({
       capacity: draw.instanceMatrix.count,
-      attributeArrayBytes: draw.instanceMatrix.count * 33 * 4,
+      attributeArrayBytes: draw.instanceMatrix.count * 32 * 4,
       boneArrayBytes:
         draw.instanceMatrix.count * bodies[0].skeleton.bones.length * 16 * 4,
       pagesCreated: 1,

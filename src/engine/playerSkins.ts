@@ -1,3 +1,5 @@
+import { shallow } from "zustand/shallow";
+import { selectTexturePreferences } from "../graphicsSettings";
 import { textureToUrl } from "../loaders";
 import { settingsStore } from "../state/settingsStore";
 
@@ -41,25 +43,21 @@ function hiResSkinBasename(basename: string): string {
   return `${basename}_512`;
 }
 
-const builtInUrls = {
-  hd: new Map<string, string | undefined>(),
-  stock: new Map<string, string | undefined>(),
-};
+const builtInUrls = new Map<string, string | undefined>();
+let cachedTexturePreferences:
+  ReturnType<typeof selectTexturePreferences> | undefined;
 
 function builtInSkinUrl(path: string): string | undefined {
-  const urls = settingsStore.getState().hdTexturesEnabled
-    ? builtInUrls.hd
-    : builtInUrls.stock;
-  if (!urls.has(path)) {
+  if (!builtInUrls.has(path)) {
     let url: string | undefined;
     try {
       url = textureToUrl(path, null);
     } catch {
       // A missing candidate is a normal part of skin selection.
     }
-    urls.set(path, url);
+    builtInUrls.set(path, url);
   }
-  return urls.get(path);
+  return builtInUrls.get(path);
 }
 
 interface SkinLookup {
@@ -139,7 +137,12 @@ export function playerSkinUrls(
   if (base < 0 || resourcePath.length <= 5) return [];
   const prefix = resourcePath.slice(0, base).toLowerCase();
   const suffix = resourcePath.slice(base + 4).toLowerCase();
-  const { hdTexturesEnabled } = settingsStore.getState();
+  const preferences = selectTexturePreferences(settingsStore.getState());
+  if (!shallow(cachedTexturePreferences, preferences)) {
+    builtInUrls.clear();
+    cachedTexturePreferences = preferences;
+  }
+  const { hdTexturesEnabled } = preferences;
   const customUrl = ({ customBasename }: SkinChoice) => {
     if (!customBasename || !manifest) return;
     // The skin catalog publishes a prepared @1x copy for each HD original.

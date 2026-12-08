@@ -13,7 +13,8 @@ import { engineStore, worldDeltaSec } from "../state/engineStore";
 import { streamClock } from "../state/streamPlaybackStore";
 import { gameEntityStore } from "../state/gameEntityStore";
 import type { ParticleEmissionDummyEntity } from "../state/gameEntityTypes";
-import { selectDebugMode, settingsStore } from "../state/settingsStore";
+import { selectDebugMode } from "../graphicsSettings";
+import { settingsStore } from "../state/settingsStore";
 import { FramePriority } from "./framePriority";
 import type { GameEngine } from "./gameEngine";
 

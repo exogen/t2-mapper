@@ -53,10 +53,9 @@ export default defineConfig([
     },
   },
   {
-    // src/engine is the game canvas without React: three.js, the stores'
-    // vanilla APIs and plain classes. (Overrides the block above, so it
-    // repeats the components rule.)
-    files: ["src/engine/**/*.{ts,tsx}"],
+    // The game canvas and its rendering modules use three.js, vanilla stores,
+    // and plain classes. This overrides the block above, including its rules.
+    files: ["src/{engine,modern}/**/*.{ts,tsx}"],
     rules: {
       "no-restricted-imports": [
         "error",

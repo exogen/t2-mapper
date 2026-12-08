@@ -1,10 +1,16 @@
 import untypedManifest from "./manifest.json";
 import {
   ASSET_BASE_DIR,
+  assetCompanionPath,
+  parseResourceVariantPath,
+  resourceSources,
+  resourceVariantPath,
+  sourceFilePath,
   standardDefinitionSourcePath,
   winningSource,
   winningSourcePath,
   type ResourceEntry,
+  type SourceTuple,
 } from "./resourcePaths";
 import { normalizePath } from "./stringUtils";
 
@@ -14,8 +20,11 @@ import { normalizePath } from "./stringUtils";
  * [firstSeenPath, ...sourceTuples] where each source tuple is either:
  * - [sourcePath] if the file has the same casing as firstSeenPath
  * - [sourcePath, actualPath] if the file has different casing in that source
+ * - [sourcePath, actualPath or null, paint] for synchronous DIF paint roles
+ * - [sourcePath, actualPath or null, formats] for named derived encodings
  */
 const manifest = untypedManifest as unknown as {
+  materialColors?: Record<string, number[]>;
   resources: Record<string, ResourceEntry>;
   missions: Record<
     string,
@@ -25,27 +34,10 @@ const manifest = untypedManifest as unknown as {
       missionTypes: string[];
     }
   >;
-  mounts: MountTransformTable;
 };
 
-export interface MountTransform {
-  /** Entity-local Three.js space. */
-  position: number[];
-  /** Quaternion [x, y, z, w], entity-local Three.js space. */
-  rotation: number[];
-}
-
-/**
- * Mount-node transforms per shape (lowercased .dts basename → lowercased
- * node name), from the winning source's DTS. See scripts/lib/mounts.ts.
- */
-export type MountTransformTable = Record<
-  string,
-  Record<string, MountTransform>
->;
-
-export function getMountTransforms(): MountTransformTable {
-  return manifest.mounts;
+export function getMaterialColor(key: string) {
+  return manifest.materialColors?.[key];
 }
 
 export function getResourceKey(resourcePath: string): string {
@@ -56,6 +48,62 @@ export function getResourceMap() {
   return manifest.resources;
 }
 
+/** Resolve a resource key, including variants recorded on its source. */
+export function getResourceEntry(
+  resourceKey: string,
+): ResourceEntry | undefined {
+  const existing = manifest.resources[resourceKey];
+  if (existing) return existing;
+
+  const encoding = parseResourceVariantPath(resourceKey);
+  if (!encoding) return;
+  const { sourcePath, variant } = encoding;
+  const original = manifest.resources[sourcePath];
+  if (!original) return;
+  const sources = resourceSources(original).flatMap(
+    ({ source, actualPath, variants }): SourceTuple[] =>
+      variants?.includes(variant)
+        ? [[source, resourceVariantPath(actualPath, variant)]]
+        : [],
+  );
+  if (sources.length)
+    return [resourceVariantPath(original[0], variant), ...sources];
+}
+
+function requireResourceEntry(resourceKey: string): ResourceEntry {
+  const entry = getResourceEntry(resourceKey);
+  if (!entry) throw new Error(`Resource not found in manifest: ${resourceKey}`);
+  return entry;
+}
+
+/** Find a companion in the selected source, preserving its on-disk spelling. */
+export function getAssetCompanionPath(
+  sourcePath: string,
+  suffix: string,
+): string | undefined {
+  return getExactSourcePath(assetCompanionPath(sourcePath, suffix));
+}
+
+export function getExactSourcePath(companionPath: string): string | undefined {
+  const match = getExactSource(companionPath);
+  return match && sourceFilePath(match);
+}
+
+export function getInteriorPaint(sourcePath: string) {
+  return getExactSource(assetCompanionPath(sourcePath, ".render.json"))?.paint;
+}
+
+function getExactSource(companionPath: string) {
+  const key = getResourceKey(companionPath.replace(/^@vl2\/.*?\.vl2\//i, ""));
+  const entry = getResourceEntry(key);
+  if (!entry) return;
+
+  const target = getResourceKey(companionPath);
+  return resourceSources(entry).find(
+    (source) => getResourceKey(sourceFilePath(source)) === target,
+  );
+}
+
 /**
  * Get the source vl2 archive for a resource (or empty string for loose files).
  * Returns the last/winning source since later vl2s override earlier ones.
@@ -63,7 +111,9 @@ export function getResourceMap() {
 export function getSourceAndPath(
   resourceKey: string,
 ): [sourceName: string, pathInSource: string] {
-  const { source, actualPath } = winningSource(manifest.resources[resourceKey]);
+  const { source, actualPath } = winningSource(
+    requireResourceEntry(resourceKey),
+  );
   return [source, actualPath];
 }
 
@@ -72,13 +122,14 @@ export function getSourceAndPath(
  * `@vl2/<source>/<path>` inside a VL2, `<path>` for a loose file.
  */
 export function getWinningSourcePath(resourceKey: string): string {
-  return winningSourcePath(manifest.resources[resourceKey]);
+  return winningSourcePath(requireResourceEntry(resourceKey));
 }
 
 export function getStandardDefinitionSourcePath(
   resourceKey: string,
 ): string | undefined {
-  return standardDefinitionSourcePath(manifest.resources[resourceKey]);
+  const entry = getResourceEntry(resourceKey);
+  if (entry) return standardDefinitionSourcePath(entry);
 }
 
 /**
@@ -91,13 +142,13 @@ export function getStandardDefinitionSourcePath(
 export function getActualResourceKey(resourcePath: string): string {
   const resourceKey = getResourceKey(resourcePath);
 
-  if (manifest.resources[resourceKey]) {
+  if (getResourceEntry(resourceKey)) {
     return resourceKey;
   }
 
   // Fallback: try stripping numeric suffixes (e.g., "generator0.png" -> "generator.png")
   const keyWithoutNumber = resourceKey.replace(/\d+(\.(png))$/i, "$1");
-  if (manifest.resources[keyWithoutNumber]) {
+  if (getResourceEntry(keyWithoutNumber)) {
     return keyWithoutNumber;
   }
 
@@ -121,25 +172,33 @@ export function getResourceList(): string[] {
   return Object.keys(manifest.resources);
 }
 
+export const rasterTextureExt = [".webp", ".jpg", ".png", ".gif", ".bmp"];
+
 /**
  * Standard texture file extension loading order:
  *
  * 1. "" (no extension - exact filename match)
- * 2. .jpg
- * 3. .png
- * 4. .gif
- * 5. .bmp
+ * 2. .ktx2
+ * 3. .webp
+ * 4. .jpg
+ * 5. .png
+ * 6. .gif
+ * 7. .bmp
  */
-const standardTextureExt = ["", ".jpg", ".png", ".gif", ".bmp"];
+export const standardTextureExt = ["", ".ktx2", ...rasterTextureExt];
+const imageTextureExt = ["", ...rasterTextureExt];
 
 export function getStandardTextureResourceKey(
   resourcePath: string,
   hdTexturesEnabled = true,
+  allowCompressed = true,
 ): string {
-  const baseResourceKey = getResourceKey(resourcePath);
-  for (const ext of standardTextureExt) {
+  const key = getResourceKey(resourcePath);
+  const baseResourceKey = allowCompressed ? key : key.replace(/\.ktx2?$/, "");
+  const extensions = allowCompressed ? standardTextureExt : imageTextureExt;
+  for (const ext of extensions) {
     const resourceKey = `${baseResourceKey}${ext}`;
-    const entry = manifest.resources[resourceKey];
+    const entry = getResourceEntry(resourceKey);
     if (entry && (hdTexturesEnabled || standardDefinitionSourcePath(entry))) {
       return resourceKey;
     }

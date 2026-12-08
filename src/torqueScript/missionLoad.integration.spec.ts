@@ -109,10 +109,16 @@ describe.skipIf(!hasGameAssets)("mission load integration", () => {
           expect(String(station.datablock).toLowerCase()).toBe(
             "stationvehicle",
           );
-          // Placed via the pad's mount0 (no stationPos overrides in retail
-          // missions): position differs from the pad's own.
-          expect(station.position).toBeDefined();
-          expect(station.position).not.toBe(pad.position);
+          // The retail station sits at the native pad mount0 offset.
+          const [padX, padY, padZ] = String(pad.position)
+            .split(/\s+/)
+            .map(Number);
+          const [x, y, z] = String(station.position).split(/\s+/).map(Number);
+          expect(Math.hypot(x - padX, y - padY)).toBeCloseTo(
+            Math.hypot(-0.07934, 13.06814),
+            4,
+          );
+          expect(z - padZ).toBeCloseTo(3.21005, 4);
           // In the pad's mission group (powered + cleaned up like the
           // engine), with the back-links station.cs sets.
           expect(station._parent).toBe(pad._parent);

@@ -1,3 +1,4 @@
+import { createRainPreviewStore } from "../state/rainPreview";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import {
   Box3,
@@ -16,8 +17,15 @@ import type { PrecipitationEntity } from "../state/gameEntityTypes";
 import type { StreamSnapshot } from "../stream/types";
 import { clearShapeBounds, registerShapeBounds } from "../stream/shapeBounds";
 import { createPrecipitationView } from "./precipitationView";
+import { acquireFoliageWind, hasAnimatedFoliage } from "./foliageWeather";
+import * as rainExposure from "../modern/rainExposure";
+import {
+  bindRainSurfaceWeather,
+  rainSurfaceUniforms,
+} from "../modern/rainSurfaceShader";
 import type { GameEngine } from "./gameEngine";
 import { FrameScheduler } from "./frameScheduler";
+import { FramePriority } from "./framePriority";
 import type { EntityView } from "./entityViews";
 import type { DIFVisibilityRect } from "../dif/difVisibility";
 import { SceneAssets } from "../assets/sceneAssets";
@@ -39,6 +47,10 @@ const state = vi.hoisted(() => ({
   textureLoads: vi.fn(),
   audio: vi.fn(),
   audioEnabled: false,
+  animationEnabled: true,
+  modernRain: false,
+  loadModernRain: vi.fn(),
+  loadRainWeather: vi.fn(),
   audioCallbacks: [] as ((buffer: AudioBuffer) => void)[],
   soundGeneration: 0,
   soundPlays: vi.fn(),
@@ -55,6 +67,14 @@ const state = vi.hoisted(() => ({
     windEffectPrecipitation: boolean;
   } | null,
 }));
+vi.mock("../modern/modernRain", async (importOriginal) => {
+  state.loadModernRain();
+  return importOriginal();
+});
+vi.mock("../modern/rainWeather", async (importOriginal) => {
+  state.loadRainWeather();
+  return importOriginal();
+});
 vi.mock("../loaders", () => ({
   loadDetailMapList: state.material,
   textureToUrl: (name: string) => name,
@@ -101,12 +121,19 @@ vi.mock("../state/gameEntityStore", () => ({
   selectSkyData: () => state.sky,
 }));
 vi.mock("../state/settingsStore", () => ({
-  settingsStore: { getState: () => ({ audioEnabled: state.audioEnabled }) },
+  settingsStore: {
+    getState: () => ({
+      audioEnabled: state.audioEnabled,
+      animationEnabled: state.animationEnabled,
+      modernRain: state.modernRain,
+    }),
+  },
 }));
 vi.mock("../state/commandCircuitStore", () => ({
   commandCircuitStore: { getState: () => ({ active: state.commandCircuit }) },
 }));
-vi.mock("../collision/waterLevel", () => ({
+vi.mock(import("../collision/waterLevel"), async (importOriginal) => ({
+  ...(await importOriginal()),
   waterSurfaceForBounds: (box: Box3) => state.water(box.clone()),
 }));
 vi.mock("./exteriorVisibility", () => ({
@@ -179,8 +206,10 @@ function world(precipitation = config()) {
   const sceneAssets = new SceneAssets();
   assetOwners.add(sceneAssets);
   const engine = {
+    rainPreview: createRainPreviewStore(),
     scheduler,
     sceneAssets,
+    entities: { root: scene },
     invalidate: vi.fn(),
     streamSnapshot: { current: null },
   } as unknown as GameEngine;
@@ -190,6 +219,7 @@ function world(precipitation = config()) {
     renderType: "Precipitation",
     precipitation,
   };
+  engine.rainPreview.setState({ fieldId: entity.id });
   const view = createPrecipitationView(entity, engine);
   views.push(view);
   scene.add(view.root);
@@ -214,7 +244,9 @@ function world(precipitation = config()) {
         frame: 1,
         camera,
         scene,
-        renderer: {} as import("three").WebGLRenderer,
+        renderer: {
+          xr: { isPresenting: true },
+        } as import("three").WebGLRenderer,
       });
     },
   };
@@ -231,6 +263,8 @@ beforeEach(() => {
   state.audio.mockClear();
   state.audio.mockReturnValue({ audioLoader: {}, audioListener: {} });
   state.audioEnabled = false;
+  state.animationEnabled = true;
+  state.modernRain = false;
   state.audioCallbacks.length = 0;
   state.soundGeneration = 0;
   state.soundPlays.mockClear();
@@ -252,6 +286,192 @@ afterEach(() => {
   assetOwners.clear();
   clearShapeBounds();
   vi.restoreAllMocks();
+});
+
+it("loads rain modules only for enabled consumers and waits for the current view to use them", async () => {
+  world().frame();
+  state.modernRain = true;
+  world(config({ type: 1 })).frame();
+  world(config({ enabled: false })).frame();
+  await vi.dynamicImportSettled();
+  expect(state.loadModernRain).not.toHaveBeenCalled();
+  expect(state.loadRainWeather).not.toHaveBeenCalled();
+
+  // Classic foliage can use shelter without installing the GPU rain renderer.
+  state.modernRain = false;
+  const classic = world(config({ maxDrops: 2000 }));
+  const foliage = acquireFoliageWind(classic.engine);
+  try {
+    classic.frame();
+    await vi.waitFor(() => {
+      classic.frame();
+      bindRainSurfaceWeather(classic.engine);
+      expect(rainSurfaceUniforms.foliageRainIntensity.value).toBe(1);
+    });
+    expect(state.loadRainWeather).toHaveBeenCalledOnce();
+    expect(state.loadModernRain).not.toHaveBeenCalled();
+  } finally {
+    bindRainSurfaceWeather();
+    foliage.release();
+  }
+
+  state.material.mockClear();
+  state.modernRain = true;
+  const toggled = world();
+  toggled.frame();
+  const abandoned = world();
+  abandoned.frame();
+  abandoned.view.dispose();
+  views.splice(views.indexOf(abandoned.view), 1);
+  vi.mocked(abandoned.engine.invalidate).mockClear();
+  expect(state.material).not.toHaveBeenCalled();
+  expect(toggled.view.root.getObjectByName("Modern rain")).toBeUndefined();
+  state.modernRain = false;
+  await vi.dynamicImportSettled();
+  expect(abandoned.engine.invalidate).not.toHaveBeenCalled();
+  toggled.frame();
+  expect(state.loadModernRain).toHaveBeenCalledOnce();
+  expect(toggled.view.root.getObjectByName("Modern rain")).toBeUndefined();
+  expect(toggled.mesh.geometry.drawRange.count).toBe(12);
+});
+
+it("allocates classic drop buffers on demand and releases them on return to modern rain", async () => {
+  const w = world();
+  // Exercise mode changes without running the shelter capture on a GPU.
+  vi.spyOn(w.engine.scheduler, "runAll").mockImplementation((frame) =>
+    w.engine.scheduler.run(FramePriority.PostCamera, frame),
+  );
+  state.modernRain = true;
+  w.frame();
+  await vi.dynamicImportSettled();
+  w.frame();
+  expect(w.mesh.geometry.hasAttribute("position")).toBe(false);
+  expect(w.points.geometry.hasAttribute("position")).toBe(false);
+  state.modernRain = false;
+  w.frame();
+  const classic = w.mesh.geometry;
+  const dispose = vi.spyOn(classic, "dispose");
+  expect(classic.hasAttribute("position")).toBe(true);
+  state.modernRain = true;
+  w.frame();
+  expect(dispose).toHaveBeenCalledOnce();
+  expect(w.mesh.geometry.hasAttribute("position")).toBe(false);
+  state.modernRain = false;
+  w.frame();
+  expect(w.mesh.geometry.drawRange.count).toBe(12);
+});
+
+it("shares downwind direction and strength across foliage and follows the replay clock", () => {
+  const w = world();
+  const grass = acquireFoliageWind(w.engine);
+  const tree = acquireFoliageWind(w.engine);
+  try {
+    expect(tree.wind).toBe(grass.wind);
+    state.sky = {
+      windVelocity: { x: 3, y: -4, z: 120 },
+      windEffectPrecipitation: false,
+    };
+    state.playback.recording = { streamingPlayback: { worldGeneration: 0 } };
+    w.frame();
+    const wind = tree.wind.value;
+    expect(wind.toArray()).toEqual([0.8, -0.6, 5 / 7.5, state.worldTime]);
+    state.sky.windVelocity = { x: -30, y: 40, z: 0 };
+    state.worldTime = 3;
+    w.frame();
+    expect(wind.toArray()).toEqual([-0.8, 0.6, 50 / 52.5, 3]);
+    state.animationEnabled = false;
+    w.frame();
+    expect(wind.z).toBe(0);
+  } finally {
+    tree.release();
+    expect(hasAnimatedFoliage(w.engine)).toBe(true);
+    grass.release();
+    expect(hasAnimatedFoliage(w.engine)).toBe(false);
+  }
+});
+
+it("drives foliage impacts in still air with both rain renderers and clears them for dry weather", async () => {
+  const w = world(config({ maxDrops: 2000 }));
+  const grass = acquireFoliageWind(w.engine);
+  const readImpact = () => {
+    w.frame();
+    bindRainSurfaceWeather(w.engine);
+    return rainSurfaceUniforms.foliageRainIntensity.value;
+  };
+  try {
+    w.frame();
+    await vi.dynamicImportSettled();
+    expect(readImpact()).toBe(1);
+    expect(grass.wind.value.z).toBe(0);
+    expect(rainSurfaceUniforms.rainSurfaceWetness.value).toBe(0);
+    w.engine.rainPreview.setState({ parameters: { percentage: 0.25 } });
+    expect(readImpact()).toBe(0.25);
+    w.engine.rainPreview.setState({
+      parameters: { percentage: 0.25, minVelocity: 2.5, maxVelocity: 8 },
+    });
+    expect(readImpact()).toBe(0.5);
+    state.modernRain = true;
+    expect(readImpact()).toBe(0.5);
+    state.animationEnabled = false;
+    expect(readImpact()).toBe(0);
+    state.animationEnabled = true;
+    w.engine.rainPreview.setState({ parameters: { percentage: 0 } });
+    expect(readImpact()).toBe(0);
+    w.engine.rainPreview.setState({ parameters: {} });
+    expect(readImpact()).toBe(1);
+    w.view.update?.({ ...w.entity, precipitation: config({ type: 1 }) });
+    expect(readImpact()).toBe(0);
+  } finally {
+    bindRainSurfaceWeather();
+    grass.release();
+  }
+});
+
+it("keeps shelter current for suspended modern drops without generating impacts", async () => {
+  state.modernRain = true;
+  const w = world(config({ minVelocity: 0, maxVelocity: 0 }));
+  const exposure = rainExposure.createRainExposure(w.engine.entities.root);
+  const update = vi.spyOn(exposure, "update");
+  vi.spyOn(rainExposure, "createRainExposure").mockReturnValue(exposure);
+  try {
+    w.frame();
+    await vi.dynamicImportSettled();
+    w.frame();
+    expect(w.view.root.getObjectByName("Modern rain")?.visible).toBe(true);
+    expect(update).toHaveBeenCalledOnce();
+    bindRainSurfaceWeather(w.engine);
+    expect(rainSurfaceUniforms.foliageRainIntensity.value).toBe(0);
+    expect(rainSurfaceUniforms.rainSurfaceWetness.value).toBe(0);
+    w.camera.position.x += 64;
+    w.frame();
+    expect(update).toHaveBeenCalledTimes(2);
+    w.engine.rainPreview.setState({ parameters: { percentage: 0 } });
+    w.frame();
+    expect(update).toHaveBeenCalledTimes(2);
+  } finally {
+    bindRainSurfaceWeather();
+  }
+});
+
+it("lets an enclosed classic view rest while modern wetness is hidden", async () => {
+  state.exterior = null;
+  const w = world(config({ maxDrops: 2000 }));
+  const grass = acquireFoliageWind(w.engine);
+  try {
+    w.frame();
+    await vi.dynamicImportSettled();
+    w.frame();
+    vi.mocked(w.engine.invalidate).mockClear();
+    w.frame();
+    expect(w.engine.invalidate).not.toHaveBeenCalled();
+    state.modernRain = true;
+    w.frame();
+    await vi.dynamicImportSettled();
+    w.frame();
+    expect(w.engine.invalidate).toHaveBeenCalled();
+  } finally {
+    grass.release();
+  }
 });
 
 it("loads the authored material atlas and renders a camera-following field without audio initialization", async () => {
@@ -284,6 +504,60 @@ it("loads the authored material atlas and renders a camera-following field witho
   const position = w.mesh.geometry.getAttribute("position");
   expect(position.getX(0)).toBeGreaterThan(900);
   expect(position.getZ(0)).toBeLessThan(-400);
+});
+
+it("previews rain percentage and drop limit independently and restores authored values", () => {
+  const w = world(config({ maxDrops: 20, percentage: 0.5 }));
+  const preview = w.engine.rainPreview;
+  w.frame();
+  expect(preview.getState().mapPercentage).toBe(0.5);
+  expect(preview.getState().mapConfig.maxDrops).toBe(20);
+  preview.setState({ parameters: { maxDrops: 2000 } });
+  w.frame();
+  expect(w.mesh.geometry.drawRange.count).toBe(1000 * 6);
+  preview.setState({ parameters: { percentage: 0 } });
+  w.frame();
+  expect(w.mesh.geometry.drawRange.count).toBe(0);
+  preview.setState({ parameters: { percentage: 0.5 } });
+  w.frame();
+  expect(w.mesh.geometry.drawRange.count).toBe(10 * 6);
+  w.view.update!({ ...w.entity, precipitation: config({ maxDrops: 12 }) });
+  w.frame();
+  expect(preview.getState().mapConfig.maxDrops).toBe(12);
+  expect(w.mesh.geometry.drawRange.count).toBe(6 * 6);
+  preview.setState({ parameters: {} });
+  w.frame();
+  expect(w.mesh.geometry.drawRange.count).toBe(12 * 6);
+});
+
+it("edits the rain field without overwriting mission settings or a second snow field", () => {
+  const authored = config({ maxDrops: 100, drawCount: 50, spawnCount: 50 });
+  const rain = world(authored);
+  const snow = world(config({ type: 1 }));
+  const parameters = {
+    maxDrops: 80,
+    sizeX: 0.5,
+    colors: [[0.3, 0.6, 0.9, 0.5] as [number, number, number, number]],
+  };
+  for (const w of [rain, snow]) {
+    w.engine.rainPreview.setState({
+      parameters,
+      motion: { windEnabled: true, windX: 1, windY: 0 },
+    });
+    w.frame();
+  }
+  expect(rain.mesh.geometry.drawRange.count).toBe(40 * 6);
+  expect(snow.mesh.geometry.drawRange.count).toBe(2 * 6);
+  expect(rain.mesh.geometry.getAttribute("weatherColor").getW(0)).toBeCloseTo(
+    0.5,
+  );
+  expect(snow.mesh.geometry.getAttribute("weatherColor").getW(0)).toBe(1);
+  expect(authored.colors).toEqual([[0.6, 0.6, 0.6, 1]]);
+  rain.engine.rainPreview.setState({
+    parameters: { ...parameters, percentage: 0.25 },
+  });
+  rain.frame();
+  expect(rain.mesh.geometry.drawRange.count).toBe(20 * 6);
 });
 
 it("uses vertical fall ribbons for rain and camera-facing quads for snow", () => {

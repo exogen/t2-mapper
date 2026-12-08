@@ -26,7 +26,7 @@ import {
   type DIFRayHit,
 } from "../dif/difCollision";
 import {
-  DTSCollisionMesh,
+  ShapeCollisionMesh,
   castDTSHullRay,
   dtsCollisionShape,
   getDTSHullPlanes,
@@ -98,7 +98,7 @@ export function withCollisionQueryBatch<T>(query: () => T): T {
   }
 }
 
-function getBvh(geometry: BufferGeometry): MeshBVH {
+export function getGeometryBVH(geometry: BufferGeometry): MeshBVH {
   const bvhCache = collisionState().bvhCache;
   let bvh = bvhCache.get(geometry);
   if (!bvh) {
@@ -139,14 +139,24 @@ function buildShapeEntry(meshes: Mesh[]): InteriorEntry | null {
   const colliders = buildMeshColliders(meshes);
   if (!colliders.length) return null;
   const root = dtsCollisionShape(meshes);
-  return root
-    ? { colliders, shape: { root, sphere: new Sphere() } }
-    : { colliders };
+  if (root) return { colliders, shape: { root, sphere: new Sphere() } };
+  const first = meshes[0];
+  const pose =
+    first instanceof ShapeCollisionMesh ? first.staticPose : undefined;
+  if (
+    pose &&
+    meshes.every(
+      (mesh) => mesh instanceof ShapeCollisionMesh && mesh.staticPose === pose,
+    )
+  ) {
+    return { colliders, shape: { ...pose, worldBox: new Box3() } };
+  }
+  return { colliders };
 }
 
 /**
  * Whether an entry's colliders could reach a query box. A shape is
- * rejected whole by its bounding sphere: posing every hull of every
+ * rejected whole by its bounds: posing every hull of every
  * far-off shape used to dominate the cost of a single camera ray.
  */
 function entryReaches(entry: InteriorEntry, box: Box3): boolean {
@@ -155,9 +165,14 @@ function entryReaches(entry: InteriorEntry, box: Box3): boolean {
   const batch = queryBatches.get(collisionState());
   if (!batch?.shapes.has(entry)) {
     updateCollisionWorldMatrix(shape.root, batch?.transforms);
-    if (!shape.root.boundingSphere(shape.sphere)) shape.sphere.makeEmpty();
+    if ("sphere" in shape) {
+      if (!shape.root.boundingSphere(shape.sphere)) shape.sphere.makeEmpty();
+    } else {
+      shape.worldBox.copy(shape.localBox).applyMatrix4(shape.root.matrixWorld);
+    }
     batch?.shapes.add(entry);
   }
+  if ("worldBox" in shape) return box.intersectsBox(shape.worldBox);
   if (!shape.sphere.isEmpty() && !box.intersectsSphere(shape.sphere))
     return false;
   shape.root.catchUpPose?.();
@@ -180,7 +195,7 @@ function buildMeshColliders(meshes: Mesh[]): MeshCollider[] {
       mesh,
       worldToLocalRadius: 1 / minScale,
       get bvh() {
-        return (bvh ??= getBvh(geometry));
+        return (bvh ??= getGeometryBVH(geometry));
       },
       set bvh(value: MeshBVH) {
         bvh = value;
@@ -198,14 +213,14 @@ function buildMeshColliders(meshes: Mesh[]): MeshCollider[] {
  * Rendering's hidden detail groups and material state do not affect them. */
 function syncMeshCollider(collider: MeshCollider): boolean {
   const mesh = collider.mesh;
-  if (!(mesh instanceof DTSCollisionMesh)) return true;
+  if (!(mesh instanceof ShapeCollisionMesh)) return true;
   const batch = queryBatches.get(collisionState());
   const cached = batch?.colliders.get(collider);
   if (cached !== undefined) return cached;
   const visible = mesh.updateForCollision(batch?.transforms);
   batch?.colliders.set(collider, visible);
   if (!visible) return false;
-  const bvh = getBvh(mesh.geometry);
+  const bvh = getGeometryBVH(mesh.geometry);
   if (collider.bvh !== bvh || !collider.matrixWorld.equals(mesh.matrixWorld)) {
     collider.bvh = bvh;
     collider.matrixWorld.copy(mesh.matrixWorld);
@@ -853,7 +868,7 @@ export function pointObstructed(
         // The BVH lives in the mesh's own space.
         _probeSphere.center.copy(_probeCenter).applyMatrix4(collider.inverse);
         _probeSphere.radius = radius * collider.worldToLocalRadius;
-        if (collider.mesh instanceof DTSCollisionMesh) {
+        if (collider.mesh instanceof ShapeCollisionMesh) {
           const planes = getDTSHullPlanes(collider.mesh.geometry);
           if (
             planes.length &&
@@ -1114,7 +1129,7 @@ export function castWorldRay(
         if (!syncMeshCollider(collider)) continue;
         if (!collider.worldBox.intersectsBox(_segBox)) continue;
         let t: number;
-        if (collider.mesh instanceof DTSCollisionMesh) {
+        if (collider.mesh instanceof ShapeCollisionMesh) {
           _hullStart.copy(_start).applyMatrix4(collider.inverse);
           _hullEnd.copy(_end).applyMatrix4(collider.inverse);
           const entry = castDTSHullRay(

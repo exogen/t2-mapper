@@ -3,7 +3,7 @@ import { DirectorTrackers } from "./directorTrackers";
 import type { PlayerRosterEntry, StreamSnapshot } from "../stream/types";
 import { playerName, targetIdForName } from "./dataset";
 import { DirectorFactReplay, type DirectorFactRecord } from "./factJournal";
-import { DirectorObservationReplay } from "./liveObservation";
+import { DirectorObservationReplay } from "../../scripts/lib/liveObservation";
 
 /** The least a snapshot needs for the trackers to sample players. */
 function snapshot(

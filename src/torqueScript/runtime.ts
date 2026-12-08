@@ -1453,6 +1453,7 @@ export function createRuntime(
   });
 
   const state: RuntimeState = {
+    materialColors: new Map(),
     methods,
     functions,
     packages,

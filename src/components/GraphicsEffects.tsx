@@ -4,7 +4,7 @@ import {
   GRAPHICS_EFFECT_KEYS,
   GRAPHICS_EFFECTS,
   type ColorGrade,
-} from "../graphicsEffects";
+} from "../graphicsSettings";
 import { clipStore } from "../state/clipStore";
 import { graphicsEffectsStore } from "../state/graphicsEffectsStore";
 import { Checkbox } from "./Checkbox";
@@ -105,7 +105,7 @@ export function GraphicsEffects() {
         )}
       </legend>
       <div className={styles.Field}>
-        <label htmlFor="color-grade">Color grade</label>
+        <label htmlFor="color-grade">Look LUT</label>
         <div className={styles.Control}>
           <Select
             id="color-grade"
@@ -126,10 +126,10 @@ export function GraphicsEffects() {
         </div>
       </div>
       <div className={styles.Field}>
-        <label htmlFor="color-grade-intensity">Grade intensity</label>
+        <label htmlFor="color-grade-intensity">LUT intensity</label>
         <EffectIntensity
           id="color-grade-intensity"
-          label="Grade intensity"
+          label="LUT intensity"
           value={effects.gradeIntensity}
           disabled={
             disabled ||

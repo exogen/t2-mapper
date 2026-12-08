@@ -4,21 +4,43 @@ import {
   DynamicDrawUsage,
   Float32BufferAttribute,
   Group,
+  InterleavedBuffer,
+  InterleavedBufferAttribute,
   Mesh,
   NormalBlending,
-  ShaderMaterial,
+  type ShaderMaterial,
   Uint16BufferAttribute,
   Vector3,
 } from "three";
 import type { StreamingPlayback } from "../stream/types";
+import { createFoggedEffectMaterial } from "../fogShader";
 import type { SceneAssets } from "../assets/sceneAssets";
 import type { GroundDecal } from "./GroundEffectSimulation";
 import { getParticleTexture, particleTexturesReady } from "./particleRenderer";
 
-const vertexShader = `attribute float decalAlpha; varying vec2 vUv; varying float vAlpha;
-void main(){vUv=uv;vAlpha=decalAlpha;gl_Position=projectionMatrix*modelViewMatrix*vec4(position,1.0);}`;
-const fragmentShader = `uniform sampler2D map; varying vec2 vUv; varying float vAlpha;
-void main(){gl_FragColor=texture2D(map,vUv)*vec4(1.0,1.0,1.0,vAlpha);if(gl_FragColor.a<=0.1)discard;}`;
+const vertexShader = `
+  attribute float spawnTime;
+  uniform float expiryCutoff, inverseFadeDuration;
+  varying vec2 vUv;
+  varying float vAlpha;
+  void main() {
+    vUv = uv;
+    vAlpha = clamp((spawnTime - expiryCutoff) * inverseFadeDuration, 0.0, 1.0);
+    vec4 eye = modelViewMatrix * vec4(position, 1.0);
+    setEffectFog(eye);
+    gl_Position = projectionMatrix * eye;
+  }
+`;
+const fragmentShader = `
+  uniform sampler2D map;
+  varying vec2 vUv;
+  varying float vAlpha;
+  void main() {
+    gl_FragColor = texture2D(map, vUv) * vec4(1.0, 1.0, 1.0, vAlpha);
+    if (gl_FragColor.a <= 0.1) discard;
+    #include <fog_fragment>
+  }
+`;
 interface Batch {
   mesh: Mesh<BufferGeometry, ShaderMaterial>;
   count: number;
@@ -26,14 +48,15 @@ interface Batch {
   sizeY: number;
   texture: import("three").Texture;
   decals: GroundDecal[];
-  positionDirty: boolean;
-  alphaDirty: boolean;
+  vertices: InterleavedBuffer;
+  dirty: boolean;
 }
 
 /** DecalManager's bounded quad pool, grouped by DecalData/texture. No geometry
  * projection or material overlays on DTS models: these are world-space marks. */
 export class WorldDecalRenderer {
   private batches = new Map<number, Batch>();
+  private timeOrigin = 0;
   private normal = new Vector3();
   private x = new Vector3();
   private y = new Vector3();
@@ -70,25 +93,28 @@ export class WorldDecalRenderer {
     }
     geometry.setIndex(new Uint16BufferAttribute(indices, 1));
     geometry.setAttribute("uv", new Float32BufferAttribute(uv, 2));
+    // Each corner's position and footprint birth time are written together.
+    const vertices = new InterleavedBuffer(
+      new Float32Array(this.capacity * 4 * 4),
+      4,
+    ).setUsage(DynamicDrawUsage);
     geometry.setAttribute(
       "position",
-      new Float32BufferAttribute(
-        new Float32Array(this.capacity * 12),
-        3,
-      ).setUsage(DynamicDrawUsage),
+      new InterleavedBufferAttribute(vertices, 3, 0),
     );
     geometry.setAttribute(
-      "decalAlpha",
-      new Float32BufferAttribute(
-        new Float32Array(this.capacity * 4),
-        1,
-      ).setUsage(DynamicDrawUsage),
+      "spawnTime",
+      new InterleavedBufferAttribute(vertices, 1, 3),
     );
     const texture = getParticleTexture(db.textureName, this.assets);
-    const material = new ShaderMaterial({
+    const material = createFoggedEffectMaterial({
       vertexShader,
       fragmentShader,
-      uniforms: { map: { value: texture } },
+      uniforms: {
+        map: { value: texture },
+        expiryCutoff: { value: 0 },
+        inverseFadeDuration: { value: 0 },
+      },
       transparent: true,
       depthWrite: true,
       depthTest: true,
@@ -105,25 +131,29 @@ export class WorldDecalRenderer {
       sizeY: Number(db.sizeY),
       texture,
       decals: [],
-      positionDirty: false,
-      alphaDirty: false,
+      vertices,
+      dirty: false,
     };
     this.batches.set(id, batch);
     return batch;
   }
   update(decals: readonly GroundDecal[], now: number, timeout: number): void {
+    // Keep shader timestamps precise even after a long playback or large seek.
+    const timeOrigin = Math.floor(now / 1024) * 1024;
     for (const batch of this.batches.values()) {
       batch.count = 0;
-      batch.positionDirty = batch.alphaDirty = false;
+      batch.dirty = false;
+      if (timeOrigin !== this.timeOrigin) batch.decals.length = 0;
     }
+    this.timeOrigin = timeOrigin;
     for (const decal of decals) {
       const batch = this.batch(decal.dataBlockId);
       if (!batch || batch.count >= this.capacity) continue;
       const age = now - decal.timeSec;
       if (age < 0 || age > timeout) continue;
-      const pos = batch.mesh.geometry.getAttribute("position"),
-        alpha = batch.mesh.geometry.getAttribute("decalAlpha");
       if (batch.decals[batch.count] !== decal) {
+        const pos = batch.mesh.geometry.getAttribute("position");
+        const spawnTime = batch.mesh.geometry.getAttribute("spawnTime");
         this.normal.fromArray(decal.normal).normalize();
         this.y.fromArray(decal.forward);
         this.x
@@ -141,17 +171,12 @@ export class WorldDecalRenderer {
           const x = this.p.x + sx * this.x.x + sy * this.y.x,
             y = this.p.y + sx * this.x.y + sy * this.y.y,
             z = this.p.z + sx * this.x.z + sy * this.y.z;
-          pos.setXYZ(batch.count * 4 + i, y, z, x);
+          const vertex = batch.count * 4 + i;
+          pos.setXYZ(vertex, y, z, x);
+          spawnTime.setX(vertex, decal.timeSec - timeOrigin);
         }
-        batch.positionDirty = true;
+        batch.dirty = true;
         batch.decals[batch.count] = decal;
-      }
-      const fade = Math.fround(
-        Math.min(1, Math.max(0, (timeout - age) / (timeout * 0.25))),
-      );
-      if (alpha.getX(batch.count * 4) !== fade) {
-        for (let i = 0; i < 4; i++) alpha.setX(batch.count * 4 + i, fade);
-        batch.alphaDirty = true;
       }
       batch.count++;
     }
@@ -161,15 +186,16 @@ export class WorldDecalRenderer {
         batch.count > 0 && particleTexturesReady.has(batch.texture);
       geometry.setDrawRange(0, batch.count * 6);
       batch.decals.length = batch.count;
-      for (const [name, dirty] of [
-        ["position", batch.positionDirty],
-        ["decalAlpha", batch.alphaDirty],
-      ] as const) {
-        if (!dirty) continue;
-        const a = geometry.getAttribute(name) as Float32BufferAttribute;
-        a.clearUpdateRanges();
-        a.addUpdateRange(0, batch.count * 4 * a.itemSize);
-        a.needsUpdate = true;
+      const uniforms = batch.mesh.material.uniforms;
+      uniforms.expiryCutoff.value = now - timeOrigin - timeout;
+      uniforms.inverseFadeDuration.value = timeout > 0 ? 4 / timeout : 0;
+      if (batch.dirty) {
+        batch.vertices.clearUpdateRanges();
+        batch.vertices.addUpdateRange(
+          0,
+          batch.count * 4 * batch.vertices.stride,
+        );
+        batch.vertices.needsUpdate = true;
       }
     }
   }

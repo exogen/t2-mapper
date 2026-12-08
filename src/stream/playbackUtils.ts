@@ -20,7 +20,10 @@ import {
   createMaterialFromFlags,
   applyShapeShaderModifications,
 } from "../shapeMaterial";
-import { configureDTSImageTexture } from "../dts/dtsTextures";
+import {
+  configureDTSImageTexture,
+  dtsRequiresZeroBorderMipmaps,
+} from "../dts/dtsTextures";
 import { applyDTSMaterialMaps } from "../dts/dtsMaterialMaps";
 import {
   DTSMaterial,
@@ -30,17 +33,14 @@ import {
   isDTSMeshBatch,
 } from "../dts/dtsModel";
 import { observeShapeMeshes, getDTSObject } from "../dts/dtsScene";
+import { DTSMaterialFlags } from "../dts/dtsTypes";
 import { loadBitmapTextureInstance } from "../assets/bitmapTextures";
 import type { SceneAssets } from "../assets/sceneAssets";
 import {
   playerSkinUrls,
   type PlayerSkinSelection,
 } from "../engine/playerSkins";
-import {
-  markTextureSamplerUpdate,
-  setupTexture,
-  transparentTexture,
-} from "../textureUtils";
+import { markTextureSamplerUpdate, transparentTexture } from "../textureUtils";
 import { textureToUrl } from "../loaders";
 import type { Keyframe } from "./types";
 
@@ -228,12 +228,10 @@ export function replaceWithShapeMaterial(
     hidePendingImageLists?: boolean;
   } = {},
 ): ShapeMaterialResult {
-  const resourcePath =
-    mat instanceof DTSMaterial ? mat.resourcePath : undefined;
-  const flagNames =
-    mat instanceof DTSMaterial ? mat.flagNames : new Set<string>();
-  const reflectionAmount =
-    mat instanceof DTSMaterial ? (mat.source?.reflectionAmount ?? 1) : 1;
+  const native = mat instanceof DTSMaterial ? mat : undefined;
+  const resourcePath = native?.resourcePath;
+  const flagNames = native?.flagNames ?? new Set<string>();
+  const reflectionAmount = native?.source?.reflectionAmount ?? 1;
 
   if (!resourcePath) {
     // No texture path — plain Lambert fallback with fog/lighting shaders.
@@ -294,30 +292,24 @@ export function replaceWithShapeMaterial(
     hasFallbacks = candidates.length > 1;
     return candidates;
   };
+  const flags = native?.source?.flags ?? 0;
   const texture = loadBitmapTextureInstance(
     resolveTextures,
     undefined,
     [],
     options.assets,
+    native && !dtsRequiresZeroBorderMipmaps(flags)
+      ? { mipmaps: !(flags & DTSMaterialFlags.NoMipMap) }
+      : undefined,
   );
-  if (
-    !hasFallbacks &&
-    mat instanceof DTSMaterial &&
-    mat.map &&
-    !mat.map.image &&
-    !texture.image
-  ) {
+  if (!hasFallbacks && native?.map && !native.map.image && !texture.image) {
     // Each failed URL retry creates a new canonical placeholder. Keep unready
     // default views in the native model's recovery group across those retries;
     // their own load callback still installs a successful Source normally.
-    texture.source = mat.map.source;
+    texture.source = native.map.source;
   }
-  setupTexture(texture, { anisotropy: options.anisotropy });
-
-  configureDTSImageTexture(
-    texture,
-    mat instanceof DTSMaterial ? (mat.source?.flags ?? 0) : 0,
-  );
+  texture.anisotropy = options.anisotropy ?? 1;
+  configureDTSImageTexture(texture, flags);
 
   const result = createMaterialFromFlags(
     mat,
@@ -361,6 +353,13 @@ export function processShapeScene(
   observeShapeMeshes(scene, (node: any) => {
     if (!node.isMesh) return;
 
+    if (node.userData.companionMesh) {
+      // glTF owns the authored normals and PBR material. Instances share its geometry and images.
+      node.material = Array.isArray(node.material)
+        ? node.material.map((m: Material) => m.clone())
+        : node.material.clone();
+      return;
+    }
     // NoMaterial primitives contribute geometry for collision only.
     if (node.material?.name === "Unassigned") {
       node.visible = false;

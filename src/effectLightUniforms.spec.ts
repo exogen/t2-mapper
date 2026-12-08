@@ -34,7 +34,7 @@ void main() {
   #include <premultiplied_alpha_fragment>
 }`;
 
-  it("shares the pool uniforms and adds the pass after fog", () => {
+  it("applies the strike light before fog and the native overlay lights afterward", () => {
     const shader = {
       uniforms: {} as Record<string, { value: unknown }>,
       fragmentShader: fragment,
@@ -43,15 +43,16 @@ void main() {
     expect(shader.uniforms.effectLightRadius).toBe(
       effectLightUniforms.effectLightRadius,
     );
-    const add = shader.fragmentShader.indexOf(
-      "effectLightsSRGB(-vViewPosition)",
+    expect(shader.uniforms.effectLightFogMask).toBe(
+      effectLightUniforms.effectLightFogMask,
     );
-    expect(add).toBeGreaterThan(
-      shader.fragmentShader.indexOf("<fog_fragment>"),
-    );
-    expect(add).toBeLessThan(
-      shader.fragmentShader.indexOf("<premultiplied_alpha_fragment>"),
-    );
+    const src = shader.fragmentShader;
+    const surface = src.indexOf("gl_FragColor.rgb += foggedLight");
+    const overlay = src.indexOf("gl_FragColor.rgb + overlayLight");
+    expect(surface).toBeGreaterThan(src.indexOf("<colorspace_fragment>"));
+    expect(surface).toBeLessThan(src.indexOf("<fog_fragment>"));
+    expect(overlay).toBeGreaterThan(src.indexOf("<fog_fragment>"));
+    expect(overlay).toBeLessThan(src.indexOf("<premultiplied_alpha_fragment>"));
     expect(shader.fragmentShader).toContain("RE_Direct_EffectLightIgnore(");
   });
 });

@@ -1,16 +1,35 @@
-import { DefaultLoadingManager, Texture, TextureSource } from "three";
+import { DefaultLoadingManager, Texture } from "three";
 import { estimateDecodedImageBytes } from "../diagnostics/resourceEstimates";
 import { registerMetricSource } from "../diagnostics/resourceMetricRegistry";
 import { createLogger } from "../logger";
-import { markTextureSamplerUpdate } from "../textureUtils";
+import { isKtx2TextureUrl, markTextureSamplerUpdate } from "../textureUtils";
 import type { AssetLoadPriority } from "./assetLoadQueue";
 import { loadQueuedImage, promoteQueuedImage } from "./imageLoading";
 import { PendingRequests } from "./pendingRequests";
 import { observeFailedBitmapTexture } from "./bitmapSourceRecovery";
+import {
+  dtsKtx2TextureUrl,
+  loadDtsKtx2Texture,
+  promoteDtsKtx2Texture,
+  readyDtsKtx2Texture,
+} from "./dtsTextureSources";
+import {
+  bindBitmapSamplerSource,
+  DTSTextureSampler,
+} from "./dtsTextureSampler";
 import { sharedSceneAssets, type SceneAssets } from "./sceneAssets";
 
 const log = createLogger("bitmapTextures");
 const cacheKey = {};
+const bitmapUrls = new WeakMap<Texture["source"], string>();
+
+/** URL of the native bitmap backing a texture, including after sampler clones. */
+export function bitmapTextureUrl(texture: Texture | null): string | undefined {
+  return texture?.image
+    ? (bitmapUrls.get(texture.source) ?? dtsKtx2TextureUrl(texture))
+    : undefined;
+}
+
 const pending = new PendingRequests<Texture, Texture>((error) =>
   log.error("Texture callback error: %o", error),
 );
@@ -38,36 +57,91 @@ registerMetricSource("textureSourceLoads", () => {
   return values;
 });
 
+const bitmapOptions: ImageBitmapOptions = {
+  // Transparent RGB is also used as an environment mask.
+  premultiplyAlpha: "none",
+  colorSpaceConversion: "none",
+};
+
+async function decodeRasterBitmap(url: string, signal: AbortSignal) {
+  // Scene-owned requests can be canceled independently, including when
+  // the next scene immediately asks for the same URL.
+  const response = await fetch(DefaultLoadingManager.resolveURL(url), {
+    signal,
+  });
+  if (!response.ok)
+    throw new Error(`Texture request failed (${response.status}): ${url}`);
+  const blob = await response.blob();
+  signal.throwIfAborted();
+  return createImageBitmap(blob, bitmapOptions);
+}
+
+async function loadKtx2Bitmap(
+  url: string,
+  assets: SceneAssets,
+  priority: AssetLoadPriority,
+  key: Texture,
+) {
+  const { signal } = assets;
+  try {
+    const { loadKtx2Pixels } = await import("./compressedTextures");
+    const { data, width, height } = await loadKtx2Pixels(
+      url,
+      assets,
+      priority,
+      key,
+    );
+    signal.throwIfAborted();
+    // Bitmap consumers share Source objects, generate custom mips, or draw
+    // these pixels into canvases. Preserve their existing image contract.
+    const pixels = new ImageData(new Uint8ClampedArray(data), width, height);
+    return await createImageBitmap(pixels, bitmapOptions);
+  } catch (error) {
+    signal.throwIfAborted();
+    const { surfaceImageFallback } = await import("../loaders");
+    const fallback = surfaceImageFallback(url);
+    if (!fallback) throw error;
+    return loadQueuedImage(
+      fallback,
+      () => decodeRasterBitmap(fallback, signal),
+      {
+        signal,
+        priority,
+        key,
+      },
+    );
+  }
+}
+
 function loadBitmap(
   url: string,
-  signal: AbortSignal,
+  assets: SceneAssets,
   priority: AssetLoadPriority,
   key: Texture,
   onLoad: (bitmap: ImageBitmap) => void,
   onError: () => void,
 ): Promise<ImageBitmap> {
-  return loadQueuedImage(
-    url,
-    async () => {
-      // Scene-owned requests can be canceled independently, including when
-      // the next scene immediately asks for the same URL.
-      const response = await fetch(DefaultLoadingManager.resolveURL(url), {
-        signal,
-      });
-      if (!response.ok)
-        throw new Error(`Texture request failed (${response.status}): ${url}`);
-      const blob = await response.blob();
-      signal.throwIfAborted();
-      // Keep the queue slot until decoding settles. A late bitmap is closed
-      // by the cache owner below instead of publishing it to a retired scene.
-      return createImageBitmap(blob, {
-        // Transparent RGB is also used as an environment mask.
-        premultiplyAlpha: "none",
-        colorSpaceConversion: "none",
-      });
-    },
-    { signal, priority, key, onLoad, onError },
-  );
+  if (isKtx2TextureUrl(url))
+    return loadKtx2Bitmap(url, assets, priority, key).then(
+      (bitmap) => {
+        onLoad(bitmap);
+        return bitmap;
+      },
+      (error: unknown) => {
+        onError();
+        throw error;
+      },
+    );
+  const { signal } = assets;
+  // Keep the queue slot until decoding settles. A late bitmap is closed
+  // by the cache owner below instead of publishing it to a retired scene.
+  return loadQueuedImage(url, () => decodeRasterBitmap(url, signal), {
+    signal,
+    priority,
+    key,
+    onLoad,
+    onError,
+  });
 }
 
 function disposeBitmapTexture(texture: Texture): void {
@@ -111,7 +185,12 @@ export function promoteBitmapTexture(
   url: string,
   assets: SceneAssets,
   priority: AssetLoadPriority,
+  allowCompressed = false,
 ): void {
+  if (allowCompressed && isKtx2TextureUrl(url)) {
+    promoteDtsKtx2Texture(url, assets, priority);
+    return;
+  }
   const texture = assets
     .cache<string, Texture>(cacheKey, disposeBitmapTexture)
     .get(url);
@@ -150,7 +229,7 @@ export function loadBitmapTexture(
     (resolve, reject) => {
       void loadBitmap(
         url,
-        assets.signal,
+        assets,
         priority,
         target,
         (bitmap) => {
@@ -170,6 +249,7 @@ export function loadBitmapTexture(
           largestSources.sort((a, b) => b.bytes - a.bytes);
           largestSources.length = Math.min(largestSources.length, 5);
           target.image = bitmap;
+          bitmapUrls.set(target.source, url);
           target.needsUpdate = true;
           resolve(target);
         },
@@ -188,15 +268,18 @@ export function loadBitmapTexture(
   return texture;
 }
 
-/** Independent sampler/UV state, sharing only the canonical bitmap Source.
+/** Independent sampler/UV state, backed by a shared bitmap or KTX2 mip chain.
  * A resolver reselects its candidates when the scene's image scope changes. */
 export function loadBitmapTextureInstance(
   url: string | (() => readonly string[]),
   onError?: (url: string) => void,
   fallbackUrls: readonly string[] = [],
   assets: SceneAssets = sharedSceneAssets,
+  compressed?: { mipmaps: boolean },
 ): Texture {
-  const texture = new Texture();
+  const texture = compressed
+    ? new DTSTextureSampler(compressed.mipmaps)
+    : new Texture();
   texture.flipY = false;
   const resolveUrls = typeof url === "function" ? url : undefined;
   let disposed = false;
@@ -215,30 +298,37 @@ export function loadBitmapTextureInstance(
       (!resolveUrls || (!assets.disposed && owner === assets.textures));
     function load() {
       if (resolveUrls) selected = candidates.slice(0, index + 1);
-      const source = loadBitmapTexture(
-        candidates[index],
-        (loaded) => {
-          if (!resolveUrls)
-            texture.removeEventListener("dispose", markDisposed);
-          if (disposed || !isCurrent()) return;
-          texture.source = loaded.source;
-          markTextureSamplerUpdate(texture);
-        },
-        (failedUrl) => {
-          if (!isCurrent()) return;
-          if (!disposed && index + 1 < candidates.length) {
-            index++;
-            load();
-            return;
-          }
-          if (!resolveUrls)
-            texture.removeEventListener("dispose", markDisposed);
-          if (!disposed) observeFailedBitmapTexture(texture);
-          onError?.(failedUrl);
-        },
-        owner,
-      );
-      if (!disposed && isCurrent()) texture.source = source.source;
+      const candidate = candidates[index];
+      const install = (loaded: Texture) => {
+        if (!resolveUrls) texture.removeEventListener("dispose", markDisposed);
+        if (disposed || !isCurrent()) return;
+        bindBitmapSamplerSource(texture, loaded);
+        markTextureSamplerUpdate(texture);
+      };
+      const failed = (failedUrl: string) => {
+        if (!isCurrent()) return;
+        if (!disposed && index + 1 < candidates.length) {
+          index++;
+          load();
+          return;
+        }
+        if (!resolveUrls) texture.removeEventListener("dispose", markDisposed);
+        if (!disposed) observeFailedBitmapTexture(texture);
+        onError?.(failedUrl);
+      };
+      if (compressed && isKtx2TextureUrl(candidate)) {
+        const ready = readyDtsKtx2Texture(candidate, owner);
+        if (ready) install(ready);
+        else
+          void loadDtsKtx2Texture(candidate, owner)
+            .then(install, () => failed(candidate))
+            .catch((error: unknown) =>
+              log.error("Texture callback error: %o", error),
+            );
+        return;
+      }
+      const source = loadBitmapTexture(candidate, install, failed, owner);
+      if (!disposed && isCurrent()) bindBitmapSamplerSource(texture, source);
     }
     load();
   }
@@ -260,7 +350,7 @@ export function loadBitmapTextureInstance(
       } finally {
         texture.addEventListener("dispose", markDisposed);
         texture.version = 0;
-        texture.source = new TextureSource(null);
+        bindBitmapSamplerSource(texture);
       }
     };
     unsubscribe = assets.onTexturesChanged(() => {
@@ -273,6 +363,12 @@ export function loadBitmapTextureInstance(
         resetSource();
         throw error;
       }
+      const retain = (candidate: string, source?: Texture["source"]) => {
+        if (!compressed || !isKtx2TextureUrl(candidate))
+          return retainBitmapTexture(candidate, owner, source);
+        const ready = readyDtsKtx2Texture(candidate, owner);
+        return !!ready && (!source || ready.source === source);
+      };
       const previous = selected;
       const chosen = previous?.at(-1);
       let first = 0;
@@ -284,12 +380,10 @@ export function loadBitmapTextureInstance(
           const preferred = candidates
             .slice(0, index)
             .findIndex(
-              (candidate) =>
-                !previous.includes(candidate) ||
-                retainBitmapTexture(candidate, owner),
+              (candidate) => !previous.includes(candidate) || retain(candidate),
             );
           if (preferred >= 0) first = preferred;
-          else if (retainBitmapTexture(chosen, owner, texture.source)) {
+          else if (retain(chosen, texture.source)) {
             selected = candidates.slice(0, index + 1);
             return;
           }
@@ -312,7 +406,10 @@ export function loadBitmapTextureAsync(
   url: string,
   assets: SceneAssets = sharedSceneAssets,
   priority: AssetLoadPriority = "demand",
+  allowCompressed = false,
 ): Promise<Texture> {
+  if (allowCompressed && isKtx2TextureUrl(url))
+    return loadDtsKtx2Texture(url, assets, priority);
   return new Promise((resolve, reject) => {
     loadBitmapTexture(
       url,

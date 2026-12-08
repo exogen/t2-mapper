@@ -13,6 +13,7 @@ export function Accordion({
   children,
   noPadding = false,
   disabled = false,
+  className,
   title,
 }: {
   value: string;
@@ -20,10 +21,15 @@ export function Accordion({
   children: ReactNode;
   noPadding?: boolean;
   disabled?: boolean;
+  className?: string;
   title?: string;
 }) {
   return (
-    <RadixAccordion.Item value={value} disabled={disabled}>
+    <RadixAccordion.Item
+      value={value}
+      disabled={disabled}
+      className={className}
+    >
       <RadixAccordion.Trigger
         className={styles.Trigger}
         title={title}

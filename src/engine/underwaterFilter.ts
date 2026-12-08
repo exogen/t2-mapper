@@ -1,5 +1,6 @@
-import { BufferAttribute, BufferGeometry, Mesh, ShaderMaterial } from "three";
+import { Mesh, ShaderMaterial } from "three";
 import { isWaterType, submergedWaterAt } from "../collision/waterLevel";
+import { acquireFullscreenTriangle } from "./sharedGpuResources";
 import { FramePriority } from "./framePriority";
 import { combineCleanups } from "./storeReaction";
 import type { GameEngine } from "./gameEngine";
@@ -14,12 +15,7 @@ import { threeToTorque } from "../scene/coordinates";
  * Lava's gLavaFX overlay and quicksand (no filter) are out of scope.
  */
 export function installUnderwaterFilter(engine: GameEngine): () => void {
-  // Single clip-space triangle covering the screen.
-  const geometry = new BufferGeometry();
-  geometry.setAttribute(
-    "position",
-    new BufferAttribute(new Float32Array([-1, -1, 0, 3, -1, 0, -1, 3, 0]), 3),
-  );
+  const triangle = acquireFullscreenTriangle(engine);
   const material = new ShaderMaterial({
     vertexShader: `
       void main() {
@@ -36,14 +32,14 @@ export function installUnderwaterFilter(engine: GameEngine): () => void {
     depthWrite: false,
     fog: false,
   });
-  const mesh = new Mesh(geometry, material);
+  const mesh = new Mesh(triangle.geometry, material);
   mesh.frustumCulled = false;
   mesh.renderOrder = 10000;
   mesh.visible = false;
 
   return combineCleanups(
     () => {
-      geometry.dispose();
+      triangle.release();
       material.dispose();
     },
     engine.withHost(({ scene }) => {

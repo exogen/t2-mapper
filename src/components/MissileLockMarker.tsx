@@ -2,13 +2,13 @@ import { useEffect, useRef } from "react";
 import { Vector3 } from "three";
 import type { GameEngine } from "../engine/gameEngine";
 import { sampleMissileLockView } from "../engine/missileLockView";
-import { textureToUrl } from "../loaders";
+import { textureImageToUrl } from "../loaders";
 import styles from "./PlayerHUD.module.css";
 
-const trackingMarker = textureToUrl("gui/ret_missile_marker");
-const lockedMarker = textureToUrl("gui/ret_missile_marker_red");
-const horizontalFlash = textureToUrl("gui/ret_missile_horizflash_red");
-const verticalFlash = textureToUrl("gui/ret_missile_vertflash_red");
+const trackingMarker = textureImageToUrl("gui/ret_missile_marker");
+const lockedMarker = textureImageToUrl("gui/ret_missile_marker_red");
+const horizontalFlash = textureImageToUrl("gui/ret_missile_horizflash_red");
+const verticalFlash = textureImageToUrl("gui/ret_missile_vertflash_red");
 
 export function MissileLockMarker({ engine }: { engine: GameEngine }) {
   const markerRef = useRef<HTMLDivElement>(null);

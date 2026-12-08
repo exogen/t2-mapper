@@ -105,14 +105,14 @@ describe("retail lightning geometry", () => {
 });
 
 describe("retail lightning clocks", () => {
-  it("uses strict delay/fade thresholds, resets age on start, and ignores fadeColor alpha", () => {
+  it("starts at full opacity and computes fade opacity from the bolt clock", () => {
     const bolt = new LightningBolt([0, 0, 100], [0, 0, 0], 2.5, () => 1);
     bolt.update(0.25);
     expect(bolt.started).toBe(false);
     bolt.update(0.001);
     expect(bolt.started).toBe(true);
     expect(bolt.elapsedTime).toBe(0);
-    expect(bolt.lines(config(), false)[0].color).toEqual(config().color);
+    expect(bolt.lines(config(), false)[0].color).toEqual([1, 0.8, 0.6, 1]);
     bolt.update(0.2);
     expect(bolt.fading).toBe(false);
     bolt.update(0.001);
@@ -137,8 +137,13 @@ describe("retail lightning clocks", () => {
       [10, 20, 0],
       timelineRandom(23),
     );
-    a.advanceTo(0.36, config());
-    b.advanceTo(0.36, config());
+    a.advanceTo(0.36);
+    for (let remaining = 0.36; remaining > 0;) {
+      const step = Math.min(0.032, remaining);
+      b.update(step);
+      b.lines(config());
+      remaining -= step;
+    }
     expect(a.lines(config(), false)).toEqual(b.lines(config(), false));
   });
 

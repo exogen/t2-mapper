@@ -1,9 +1,13 @@
 import {
+  COLOR_ADJUSTMENTS,
+  COLOR_ADJUSTMENT_KEYS,
+  TONE_MAPPERS,
+  type ColorAdjustment,
   COLOR_GRADE_PATHS,
   GRAPHICS_EFFECT_KEYS,
   type ClipGraphicsEffects,
   type GraphicsEffect,
-} from "../src/graphicsEffects.js";
+} from "../src/graphicsSettings.js";
 import {
   normalizePlayerInterpolation,
   samePlayerInterpolation,
@@ -310,6 +314,29 @@ function readClipGraphicsEffects(value: unknown): ClipGraphicsEffects {
     if (strength > 0) intensity[key] = strength;
   }
   const grade = effects.grade;
+  const toneMapping = effects.toneMapping;
+  if (
+    toneMapping !== undefined &&
+    (typeof toneMapping !== "string" ||
+      !Object.hasOwn(TONE_MAPPERS, toneMapping))
+  )
+    throw new Error(invalid);
+  const adjustments: Partial<Record<ColorAdjustment, number>> = {};
+  if (effects.adjustments !== undefined) {
+    if (
+      !effects.adjustments ||
+      typeof effects.adjustments !== "object" ||
+      Array.isArray(effects.adjustments)
+    )
+      throw new Error(invalid);
+    for (const key of COLOR_ADJUSTMENT_KEYS) {
+      if (!Object.hasOwn(effects.adjustments, key)) continue;
+      const value = effects.adjustments[key];
+      const { min, max, neutral } = COLOR_ADJUSTMENTS[key];
+      if (!finite(value, min, max)) throw new Error(invalid);
+      if (value !== neutral) adjustments[key] = value;
+    }
+  }
   if (
     grade !== undefined &&
     (!grade ||
@@ -320,6 +347,8 @@ function readClipGraphicsEffects(value: unknown): ClipGraphicsEffects {
     throw new Error(invalid);
   return {
     intensity,
+    ...(toneMapping && toneMapping !== "original" && { toneMapping }),
+    ...(Object.keys(adjustments).length > 0 && { adjustments }),
     ...(grade &&
       grade.intensity > 0 && {
         grade: { name: grade.name, intensity: grade.intensity },

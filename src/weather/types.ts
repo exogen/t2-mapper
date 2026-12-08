@@ -1,3 +1,5 @@
+export const MAX_PRECIPITATION_DROPS = 2000;
+
 /** Authored units, shared by mission objects and decoded network weather. */
 export interface WeatherSound {
   filename: string;

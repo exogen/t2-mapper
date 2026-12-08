@@ -147,10 +147,7 @@ export function createDynamicFog(
         // The engine's frustum far plane IS visibleDistance (SceneGraph::
         // renderScene builds the SceneState with it; every object's
         // projection clips there). Haze reaches 1 exactly at that plane,
-        // so fogged surfaces fade out cleanly — and things the engine
-        // never fogs, like particles (ParticleEmitter::renderObject draws
-        // raw colours), simply stop existing past it instead of glowing
-        // through the haze.
+        // so fogged surfaces fade out cleanly.
         setPerspectiveFar(perspective, fog.far);
       }
       // When disabled, fog.near/far are already set to 1e10 by

@@ -1,4 +1,8 @@
-import type { PrecipitationConfig, WeatherPoint } from "./types";
+import {
+  MAX_PRECIPITATION_DROPS,
+  type PrecipitationConfig,
+  type WeatherPoint,
+} from "./types";
 import { precipitationPercentage } from "./data";
 
 export { precipitationPercentage } from "./data";
@@ -100,7 +104,11 @@ export class PrecipitationSimulation {
     frameScale: number,
     context: PrecipitationContext,
   ): void {
-    const maximum = clamp(Math.trunc(config.maxDrops), 0, 2000);
+    const maximum = clamp(
+      Math.trunc(config.maxDrops),
+      0,
+      MAX_PRECIPITATION_DROPS,
+    );
     // Retail has two independent counters: the loop bound at +0x34f90,
     // and the respawn threshold at +0x34fa4. setPercentage changes only
     // the former; updateStorm changes only the latter (006831d0/00683360).
@@ -108,7 +116,7 @@ export class PrecipitationSimulation {
     this.drawCount = clamp(
       Math.trunc(config.drawCount ?? maximum * config.percentage),
       0,
-      2000,
+      MAX_PRECIPITATION_DROPS,
     );
     const count = clamp(
       Math.trunc(
@@ -117,7 +125,7 @@ export class PrecipitationSimulation {
           : (config.spawnCount ?? maximum * config.percentage),
       ),
       0,
-      2000,
+      MAX_PRECIPITATION_DROPS,
     );
     // The native array always has 2000 slots. A later InitMask may lower
     // maxDrops without changing either retained counter or existing drops.

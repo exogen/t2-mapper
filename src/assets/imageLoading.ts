@@ -1,9 +1,63 @@
-import { DefaultLoadingManager } from "three";
+import {
+  DefaultLoadingManager,
+  type CompressedTexture,
+  type Texture,
+  type WebGLRenderer,
+} from "three";
 import { createLogger } from "../logger";
 import type { AssetLoadPriority } from "./assetLoadQueue";
 import { imageWorkQueue } from "./imageWorkQueue";
+import type { SceneAssets } from "./sceneAssets";
 
 const log = createLogger("imageLoading");
+
+export type Ktx2Use = "surface" | "color" | "pixels";
+export type QueuedKtx2Texture = {
+  promise: Promise<CompressedTexture>;
+  queueKey: object;
+  ready?: CompressedTexture;
+  use: Ktx2Use;
+};
+
+const rendererTextureKeys = new WeakMap<WebGLRenderer, object>();
+
+function rendererTextureKey(renderer: WebGLRenderer) {
+  let key = rendererTextureKeys.get(renderer);
+  if (!key) rendererTextureKeys.set(renderer, (key = {}));
+  return key;
+}
+
+export function ktx2TextureKey(url: string, use: Ktx2Use, anisotropy: number) {
+  return JSON.stringify([url, use, anisotropy]);
+}
+
+export function ktx2TextureCache(renderer: WebGLRenderer, assets: SceneAssets) {
+  return assets.cache<string, QueuedKtx2Texture>(
+    rendererTextureKey(renderer),
+    ({ promise, ready, use }) => {
+      const release = (texture: Texture) => {
+        texture.dispose();
+        if (use === "color") texture.image = null;
+      };
+      if (ready) release(ready);
+      else void promise.then(release, () => {});
+    },
+  );
+}
+
+/** Transfer a finished draw texture without also adopting a CPU image of the same URL. */
+export function retainKtx2ColorTexture(
+  url: string,
+  renderer: WebGLRenderer,
+  assets: SceneAssets,
+): boolean {
+  ktx2TextureCache(renderer, assets);
+  return !!assets.adoptCached<string, QueuedKtx2Texture>(
+    rendererTextureKey(renderer),
+    ktx2TextureKey(url, "color", renderer.capabilities.getMaxAnisotropy()),
+    (entry) => !!entry.ready,
+  );
+}
 
 function notify(callback: () => void): void {
   try {

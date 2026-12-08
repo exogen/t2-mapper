@@ -22,7 +22,8 @@ import {
   subscribeFreeSpace,
 } from "../director/freeSpaceRegistry";
 import { demoDirectorStore } from "../state/demoDirectorStore";
-import { selectDebugMode, settingsStore } from "../state/settingsStore";
+import { selectDebugMode } from "../graphicsSettings";
+import { settingsStore } from "../state/settingsStore";
 import { interiorColliderCount } from "../collision/worldCollision";
 import { WorldLabel } from "./worldLabel";
 import { combineCleanups, reaction } from "./storeReaction";

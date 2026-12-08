@@ -4,19 +4,21 @@ import {
   DataTexture,
   DoubleSide,
   DynamicDrawUsage,
-  InstancedBufferAttribute,
+  InstancedInterleavedBuffer,
+  InterleavedBufferAttribute,
   InstancedBufferGeometry,
   LinearMipmapNearestFilter,
   NoColorSpace,
   NormalBlending,
   RepeatWrapping,
   RGBAFormat,
-  ShaderMaterial,
+  type ShaderMaterial,
   Texture,
   TextureSource,
   UnsignedByteType,
 } from "three";
 import { textureToUrl } from "../loaders";
+import { createFoggedEffectMaterial } from "../fogShader";
 import type { AssetLoadPriority } from "../assets/assetLoadQueue";
 import {
   loadBitmapTexture,
@@ -196,12 +198,10 @@ function loadParticleTexture(
 
 // ── Geometry builder ──
 
-function particleAttribute(capacity: number, itemSize: number) {
-  return new InstancedBufferAttribute(
-    new Float32Array(capacity * itemSize),
-    itemSize,
-  ).setUsage(DynamicDrawUsage);
-}
+// Float offsets in a particle record. Interpolation extends the base record.
+const POSITION = 0, COLOR = 3, SIZE = 7, SPIN = 8, ORIENTATION = 9;
+const VELOCITY = 12, ACCELERATION = 15, SPIN_RATE = 18;
+const BASIC_STRIDE = ORIENTATION + 3, INTERPOLATED_STRIDE = SPIN_RATE + 1;
 
 export function createParticleGeometry(
   maxParticles: number,
@@ -212,19 +212,26 @@ export function createParticleGeometry(
   // since Three.js deletes a geometry's attributes when it is disposed.
   geo.setIndex(new BufferAttribute(QUAD_INDICES, 1));
   geo.setAttribute("quadCorner", new BufferAttribute(QUAD_CORNERS, 2));
-  // Three.js reads position when computing the depth for transparent sorting.
-  geo.setAttribute("position", particleAttribute(maxParticles, 3));
-  geo.setAttribute("particleColor", particleAttribute(maxParticles, 4));
-  geo.setAttribute("particleSize", particleAttribute(maxParticles, 1));
-  geo.setAttribute("particleSpin", particleAttribute(maxParticles, 1));
-  geo.setAttribute("orientDir", particleAttribute(maxParticles, 3));
+  // All live particle fields change on the same simulation tick. Upload them
+  // together and leave the static billboard corners in their own buffer.
+  const stride = interpolate ? INTERPOLATED_STRIDE : BASIC_STRIDE;
+  const instances = new InstancedInterleavedBuffer(
+    new Float32Array(maxParticles * stride),
+    stride,
+  ).setUsage(DynamicDrawUsage);
+  function attribute(name: string, size: number, offset: number) {
+    geo.setAttribute(name, new InterleavedBufferAttribute(instances, size, offset));
+  }
+  // Three.js also reads position when sorting transparent draws.
+  attribute("position", 3, POSITION);
+  attribute("particleColor", 4, COLOR);
+  attribute("particleSize", 1, SIZE);
+  attribute("particleSpin", 1, SPIN);
+  attribute("orientDir", 3, ORIENTATION);
   if (interpolate) {
-    geo.setAttribute("particleVelocity", particleAttribute(maxParticles, 3));
-    geo.setAttribute(
-      "particleAcceleration",
-      particleAttribute(maxParticles, 3),
-    );
-    geo.setAttribute("particleSpinRate", particleAttribute(maxParticles, 1));
+    attribute("particleVelocity", 3, VELOCITY);
+    attribute("particleAcceleration", 3, ACCELERATION);
+    attribute("particleSpinRate", 1, SPIN_RATE);
   }
 
   geo.instanceCount = 0;
@@ -239,7 +246,7 @@ export function createParticleMaterial(
 ): ShaderMaterial {
   const ready =
     texture === untexturedParticle || particleTexturesReady.has(texture);
-  return new ShaderMaterial({
+  return createFoggedEffectMaterial({
     defines: interpolate ? { INTERPOLATE_PARTICLES: 1 } : {},
     vertexShader: particleVertexShader,
     fragmentShader: particleFragmentShader,
@@ -265,95 +272,47 @@ export function syncBuffers(active: ParticleBuffers): void {
   active.uploadedRevision = active.emitter.revision;
   const particles = active.emitter.particles;
   const geo = active.geometry;
-  const posAttr = geo.getAttribute("position") as BufferAttribute;
-  const colorAttr = geo.getAttribute("particleColor") as BufferAttribute;
-  const sizeAttr = geo.getAttribute("particleSize") as BufferAttribute;
-  const spinAttr = geo.getAttribute("particleSpin") as BufferAttribute;
-  const orientAttr = geo.getAttribute("orientDir") as BufferAttribute;
-  const velocity = geo.getAttribute("particleVelocity") as
-    BufferAttribute | undefined;
-  const acceleration = geo.getAttribute("particleAcceleration") as
-    BufferAttribute | undefined;
-  const spinRate = geo.getAttribute("particleSpinRate") as
-    BufferAttribute | undefined;
-
-  const posArr = posAttr.array as Float32Array;
-  const colArr = colorAttr.array as Float32Array;
-  const sizeArr = sizeAttr.array as Float32Array;
-  const spinArr = spinAttr.array as Float32Array;
-  const orientArr = orientAttr.array as Float32Array;
-
-  const count = Math.min(particles.length, posAttr.count);
+  const position = geo.getAttribute("position") as InterleavedBufferAttribute;
+  const instances = position.data;
+  const values = instances.array;
+  const stride = instances.stride;
+  const count = Math.min(particles.length, instances.count);
   const useVelocity = active.emitter.data.orientOnVelocity;
-  const data = active.emitter.data.particles;
+  const { dragCoefficient, gravityCoefficient } = active.emitter.data.particles;
+  const gravity = active.emitter.worldGravity * gravityCoefficient;
 
-  for (let i = 0; i < count; i++) {
+  for (let i = 0, base = 0; i < count; i++, base += stride) {
     const p = particles[i];
-
-    // Swizzle Torque [x,y,z] → Three.js [y,z,x].
-    const tx = p.pos[1];
-    const ty = p.pos[2];
-    const tz = p.pos[0];
-
-    // Orient direction: use velocity or initial orientDir, swizzled.
+    // Swizzle Torque [x,y,z] to Three.js [y,z,x]. Colors stay in the
+    // authored gamma space used directly by the particle shader.
+    values[base + POSITION] = p.pos[1];
+    values[base + POSITION + 1] = p.pos[2];
+    values[base + POSITION + 2] = p.pos[0];
+    values[base + COLOR] = p.r;
+    values[base + COLOR + 1] = p.g;
+    values[base + COLOR + 2] = p.b;
+    values[base + COLOR + 3] = p.a;
+    values[base + SIZE] = p.size;
+    values[base + SPIN] = p.currentSpin;
     const dir = useVelocity ? p.vel : p.orientDir;
-    const odx = dir[1];
-    const ody = dir[2];
-    const odz = dir[0];
-
-    // Pass particle colors as-is (sRGB / gamma space). ShaderMaterial does
-    // not get automatic linear→sRGB output encoding, so linearizing here
-    // would darken colors without compensation — matching V12's direct
-    // gamma-space rendering.
-    const ci = i * 4;
-    colArr[ci] = p.r;
-    colArr[ci + 1] = p.g;
-    colArr[ci + 2] = p.b;
-    colArr[ci + 3] = p.a;
-
-    const pi = i * 3;
-    posArr[pi] = tx;
-    posArr[pi + 1] = ty;
-    posArr[pi + 2] = tz;
-    orientArr[pi] = odx;
-    orientArr[pi + 1] = ody;
-    orientArr[pi + 2] = odz;
-
-    sizeArr[i] = p.size;
-    spinArr[i] = p.currentSpin;
-    if (velocity && acceleration && spinRate) {
-      velocity.setXYZ(i, p.vel[1], p.vel[2], p.vel[0]);
-      acceleration.setXYZ(
-        i,
-        p.acc[1] - p.vel[1] * data.dragCoefficient,
-        p.acc[2] -
-          p.vel[2] * data.dragCoefficient +
-          active.emitter.worldGravity * data.gravityCoefficient,
-        p.acc[0] - p.vel[0] * data.dragCoefficient,
-      );
-      spinRate.setX(i, (p.spinSpeed * Math.PI) / 180);
+    values[base + ORIENTATION] = dir[1];
+    values[base + ORIENTATION + 1] = dir[2];
+    values[base + ORIENTATION + 2] = dir[0];
+    if (stride === INTERPOLATED_STRIDE) {
+      values[base + VELOCITY] = p.vel[1];
+      values[base + VELOCITY + 1] = p.vel[2];
+      values[base + VELOCITY + 2] = p.vel[0];
+      values[base + ACCELERATION] = p.acc[1] - p.vel[1] * dragCoefficient;
+      values[base + ACCELERATION + 1] = p.acc[2] - p.vel[2] * dragCoefficient + gravity;
+      values[base + ACCELERATION + 2] = p.acc[0] - p.vel[0] * dragCoefficient;
+      values[base + SPIN_RATE] = (p.spinSpeed * Math.PI) / 180;
     }
   }
 
-  setPrefixUpdateRange(posAttr, count);
-  setPrefixUpdateRange(colorAttr, count);
-  setPrefixUpdateRange(sizeAttr, count);
-  setPrefixUpdateRange(spinAttr, count);
-  setPrefixUpdateRange(orientAttr, count);
-  if (velocity && acceleration && spinRate) {
-    setPrefixUpdateRange(velocity, count);
-    setPrefixUpdateRange(acceleration, count);
-    setPrefixUpdateRange(spinRate, count);
-  }
-
-  geo.instanceCount = count;
-}
-
-/** Mark only the live instances for upload. */
-function setPrefixUpdateRange(attr: BufferAttribute, count: number): void {
-  attr.clearUpdateRanges();
+  instances.clearUpdateRanges();
   if (count > 0) {
-    attr.addUpdateRange(0, count * attr.itemSize);
-    attr.needsUpdate = true;
+    instances.addUpdateRange(0, count * instances.stride);
+    instances.needsUpdate = true;
   }
+  geo.instanceCount = count;
 }

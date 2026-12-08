@@ -1,4 +1,4 @@
-import { afterEach, expect, it, vi } from "vitest";
+import { afterEach, expect, it, onTestFinished, vi } from "vitest";
 import { LoadingManager, Mesh, Texture, type Object3D } from "three";
 import { loadBitmapTextureInstance } from "./assets/bitmapTextures";
 import { SceneAssets } from "./assets/sceneAssets";
@@ -106,6 +106,12 @@ it("switches a mounted custom skin with paired resolutions and keeps a single-re
 });
 
 it("tries regular, team and authored skins after hi-res fetch and regular decode failures", async () => {
+  // Inject failures into the native bitmap path, independent of the asset encodes on disk.
+  const { loadKtx2Textures, loadWebpTextures } = settingsStore.getState();
+  settingsStore.setState({ loadKtx2Textures: false, loadWebpTextures: false });
+  onTestFinished(() => {
+    settingsStore.setState({ loadKtx2Textures, loadWebpTextures });
+  });
   const path = (name: string) => loaders.textureToUrl(`skins/${name}`, null);
   const hiRes = path("swolf_lmale_512");
   const regular = path("swolf.lmale");

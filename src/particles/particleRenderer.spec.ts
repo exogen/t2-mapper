@@ -1,16 +1,17 @@
 import { afterAll, beforeAll, expect, it, vi } from "vitest";
 import {
   ClampToEdgeWrapping,
-  InstancedBufferAttribute,
+  InstancedInterleavedBuffer,
+  InterleavedBufferAttribute,
   LinearFilter,
   LinearMipmapNearestFilter,
   NoColorSpace,
   RepeatWrapping,
   SRGBColorSpace,
-  type BufferAttribute,
 } from "three";
 import { loadBitmapTexture } from "../assets/bitmapTextures";
 import { SceneAssets, sharedSceneAssets } from "../assets/sceneAssets";
+import { globalFogUniforms } from "../globalFogUniforms";
 import {
   getParticleTexture,
   createParticleMaterial,
@@ -45,6 +46,23 @@ beforeAll(() => {
   );
 });
 afterAll(() => vi.unstubAllGlobals());
+
+it("shares mission fog between smoke and additive jet particles", () => {
+  const texture = getParticleTexture("");
+  const smoke = createParticleMaterial(texture, true);
+  const jet = createParticleMaterial(texture, false, true, true);
+  for (const material of [smoke, jet]) {
+    expect(material.fog).toBe(true);
+    expect(material.uniforms.fogVolumeData).toBe(
+      globalFogUniforms.fogVolumeData,
+    );
+    expect(material.uniforms.fogEnabled).toBe(globalFogUniforms.fogEnabled);
+  }
+  expect(smoke.defines.FOG_ADDITIVE).toBeUndefined();
+  expect(jet.defines.FOG_ADDITIVE).toBe(1);
+  smoke.dispose();
+  jet.dispose();
+});
 
 it("shares particle image data without changing another renderer's texture settings", async () => {
   const source = loadBitmapTexture(
@@ -240,14 +258,18 @@ it.each([false, true])(
     try {
       const geometry = createParticleGeometry(8, interpolate);
       const attributes = Object.values(geometry.attributes).filter(
-        (attribute) => attribute instanceof InstancedBufferAttribute,
+        (attribute) => attribute instanceof InterleavedBufferAttribute,
       );
       expect(attributes).toHaveLength(interpolate ? 8 : 5);
-      expect(floats).toHaveBeenCalledTimes(attributes.length);
-      for (const [i, attribute] of attributes.entries()) {
+      expect(floats).toHaveBeenCalledOnce();
+      const instances = attributes[0].data as InstancedInterleavedBuffer;
+      expect(instances).toBeInstanceOf(InstancedInterleavedBuffer);
+      expect(instances.meshPerAttribute).toBe(1);
+      expect(instances.stride).toBe(interpolate ? 19 : 12);
+      expect(instances.array).toBe(floats.mock.results[0].value);
+      for (const attribute of attributes) {
         expect(attribute.count).toBe(8);
-        expect(attribute.meshPerAttribute).toBe(1);
-        expect(attribute.array).toBe(floats.mock.results[i].value);
+        expect(attribute.data).toBe(instances);
       }
       expect(geometry.instanceCount).toBe(0);
       const corners = geometry.getAttribute("quadCorner");
@@ -275,32 +297,48 @@ it("uploads only live instances and excludes expired particles", () => {
   );
   const geometry = createParticleGeometry(emitter.maxParticles, true);
   const buffers: ParticleBuffers = { emitter, geometry };
-  const size = geometry.getAttribute("particleSize") as BufferAttribute;
-  const position = geometry.getAttribute("position") as BufferAttribute;
-  const acceleration = geometry.getAttribute(
-    "particleAcceleration",
-  ) as BufferAttribute;
+  const size = geometry.getAttribute("particleSize");
+  const position = geometry.getAttribute(
+    "position",
+  ) as InterleavedBufferAttribute;
+  const instances = position.data;
   emitter.emitBurst([1, 2, 3], 1);
   syncBuffers(buffers);
   expect(geometry.instanceCount).toBe(1);
-  expect(size.updateRanges).toEqual([{ start: 0, count: 1 }]);
-  expect(acceleration.updateRanges).toEqual([{ start: 0, count: 3 }]);
-  const version = size.version;
+  expect(instances.updateRanges).toEqual([{ start: 0, count: 19 }]);
+  const version = instances.version;
   syncBuffers(buffers);
-  expect(size.version).toBe(version);
+  expect(instances.version).toBe(version);
 
   emitter.update(33);
   syncBuffers(buffers);
   expect(geometry.instanceCount).toBe(0);
-  expect(size.version).toBe(version);
-  expect(size.updateRanges).toEqual([]);
+  expect(instances.version).toBe(version);
+  expect(instances.updateRanges).toEqual([]);
 
   emitter.emitBurst([4, 5, 6], 2);
+  const p = emitter.particles[1];
+  p.vel = [3, 4, 5];
+  p.acc = [-2, 1, -1];
+  p.spinSpeed = 90;
+  p.r = 0.125;
+  p.a = 0.75;
   syncBuffers(buffers);
   expect(geometry.instanceCount).toBe(2);
-  expect(size.updateRanges).toEqual([{ start: 0, count: 2 }]);
-  expect(position.updateRanges).toEqual([{ start: 0, count: 6 }]);
-  expect(acceleration.updateRanges).toEqual([{ start: 0, count: 6 }]);
+  expect(instances.updateRanges).toEqual([{ start: 0, count: 38 }]);
+  const color = geometry.getAttribute("particleColor");
+  expect([color.getX(1), color.getW(1)]).toEqual([0.125, 0.75]);
+  const velocity = geometry.getAttribute("particleVelocity");
+  expect([velocity.getX(1), velocity.getY(1), velocity.getZ(1)]).toEqual([
+    4, 5, 3,
+  ]);
+  const acceleration = geometry.getAttribute("particleAcceleration");
+  expect(acceleration.getX(1)).toBeCloseTo(
+    1 - 4 * emitter.data.particles.dragCoefficient,
+  );
+  expect(geometry.getAttribute("particleSpinRate").getX(1)).toBeCloseTo(
+    Math.PI / 2,
+  );
   for (let i = 0; i < geometry.instanceCount; i++) {
     expect(size.getX(i)).toBeGreaterThan(0);
     expect([position.getX(i), position.getY(i), position.getZ(i)]).toEqual([

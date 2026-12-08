@@ -46,6 +46,7 @@ export const TEXT_CONTENT_TYPE = "text/plain; charset=utf-8";
 
 /** Extensions whose type is more specific than plain text. */
 const TEXT_OVERRIDES: Record<string, string> = {
+  ".json": "application/json",
   ".md": "text/markdown; charset=utf-8",
 };
 
@@ -56,10 +57,13 @@ const MEDIA_CONTENT_TYPES: Record<string, string> = {
   ".glb": "model/gltf-binary",
   ".jpg": "image/jpeg",
   ".jpeg": "image/jpeg",
+  ".ktx": "image/ktx",
+  ".ktx2": "image/ktx2",
   ".m4a": "audio/mp4",
   ".mp3": "audio/mpeg",
   ".png": "image/png",
   ".wav": "audio/wav",
+  ".webp": "image/webp",
 };
 
 /**

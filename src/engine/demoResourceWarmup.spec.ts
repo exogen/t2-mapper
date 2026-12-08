@@ -203,7 +203,7 @@ it("warms skin fallbacks and waits for the authored shape dependencies", async (
         "/custom.lmale.png",
         "/team.lmale.png",
         "/files/skins/base.lmale.png",
-      ].map((url) => [url, sceneAssets.textures, "speculative"]),
+      ].map((url) => [url, sceneAssets.textures, "speculative", true]),
     ),
   );
   expect(settled).not.toHaveBeenCalled();

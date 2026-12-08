@@ -31,7 +31,8 @@ import {
 import { FFMPEG_PATH, convertWav, toolAvailable } from "./lib/convert";
 import {
   buildManifest,
-  serializeManifest,
+  shapeMountsOutputPath,
+  writeAssetIndexes,
   type Manifest,
 } from "./lib/manifest";
 import { createPrompter } from "./lib/prompt";
@@ -540,15 +541,9 @@ if (dryRun) {
     const removedMissions = [...oldMissions].filter(
       (m) => !manifest.missions[m],
     );
-    const oldMounts = oldManifest.mounts ?? {};
-    const mountChanges = Object.keys(manifest.mounts).filter(
-      (s) =>
-        JSON.stringify(oldMounts[s]) !== JSON.stringify(manifest.mounts[s]),
-    );
     console.log(
       `Resources: +${added.length} −${removed.length}, ${rewon.length} changed winner; ` +
-        `missions: +${addedMissions.length} −${removedMissions.length}; ` +
-        `mounts changed: ${mountChanges.length}`,
+        `missions: +${addedMissions.length} −${removedMissions.length}`,
     );
     if (addedMissions.length > 0) {
       for (const m of addedMissions) {
@@ -562,11 +557,11 @@ if (dryRun) {
       console.log("  removed resources:");
       listSome(removed);
     }
-    if (mountChanges.length > 0)
-      console.log(`  mounts: ${mountChanges.join(", ")}`);
   }
-  if (await prompt.confirm(`Write ${MANIFEST_PATH}?`)) {
-    await fs.writeFile(MANIFEST_PATH, serializeManifest(manifest), "utf8");
+  if (
+    await prompt.confirm(`Write ${MANIFEST_PATH} and the mission mount table?`)
+  ) {
+    await writeAssetIndexes(manifest, MANIFEST_PATH);
     console.log("Written.");
   }
 }
@@ -599,7 +594,7 @@ if (dryRun) {
 // ---- 8. Git ----------------------------------------------------------------
 
 heading("Git");
-const gitPaths = [outDir, MANIFEST_PATH];
+const gitPaths = [outDir, MANIFEST_PATH, shapeMountsOutputPath(MANIFEST_PATH)];
 let pushed = false;
 {
   const status = capture("git", [

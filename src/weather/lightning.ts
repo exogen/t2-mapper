@@ -5,10 +5,22 @@
  * The engine's cosmetic random stream is not recorded; callers supply a
  * stable per-event stream so the same recorded strike survives a seek.
  */
-import { Vector3 } from "three";
-import type { LightningConfig, WeatherColor, WeatherPoint } from "./types";
+import { MathUtils, Vector3 } from "three";
+import { timelineRandom } from "../stream/timelineRandom";
+import type {
+  LightningConfig,
+  LightningStrike,
+  WeatherColor,
+  WeatherPoint,
+} from "./types";
 
+export const LIGHTNING_SCORCH_LIFETIME = 10;
 export const LIGHTNING_STRIKE_LIFETIME = 1.6;
+const MAX_STROKE_DELAY = 0.25;
+/** Maximum cooling time after a modern return stroke, in seconds. */
+export const MAX_LIGHTNING_AFTERGLOW = 1.45;
+export const MODERN_STRIKE_LIFETIME =
+  MAX_STROKE_DELAY + MAX_LIGHTNING_AFTERGLOW;
 export const LIGHTNING_THUNDER_SPEED = 330;
 
 export interface LightningNode {
@@ -22,6 +34,19 @@ export interface LightningLine {
   u: number[];
   width: number;
   color: WeatherColor;
+}
+
+/** Retail sends only RGB. Fixed-function vertex colors saturate before texturing. */
+export function lightningDrawColor(
+  [r, g, b]: WeatherColor,
+  opacity = 1,
+): WeatherColor {
+  return [
+    MathUtils.clamp(r, 0, 1),
+    MathUtils.clamp(g, 0, 1),
+    MathUtils.clamp(b, 0, 1),
+    opacity,
+  ];
 }
 
 function vector(point: WeatherPoint): Vector3 {
@@ -155,7 +180,7 @@ export class LightningBolt {
       );
       this.split(from, splitEnd, 4, width * 0.3);
     }
-    this.renderTime = random() * 0.25;
+    this.renderTime = random() * MAX_STROKE_DELAY;
   }
 
   private split(
@@ -211,20 +236,18 @@ export class LightningBolt {
     }
   }
 
+  regenerateMinorNodes(): void {
+    if (!this.started || this.fading) return;
+    generateMinor(this.primary, this.random);
+    for (const branch of this.branches) generateMinor(branch, this.random);
+  }
+
   lines(config: LightningConfig, regenerate = true): LightningLine[] {
     if (!this.started) return [];
-    if (!this.fading && regenerate) {
-      generateMinor(this.primary, this.random);
-      for (const branch of this.branches) generateMinor(branch, this.random);
-    }
-    const color: WeatherColor = this.fading
-      ? [
-          config.fadeColor[0],
-          config.fadeColor[1],
-          config.fadeColor[2],
-          Math.max(0, 1 - this.percentFade),
-        ]
-      : [...config.color];
+    if (regenerate) this.regenerateMinorNodes();
+    const color = this.fading
+      ? lightningDrawColor(config.fadeColor, Math.max(0, 1 - this.percentFade))
+      : lightningDrawColor(config.color);
     return [this.primary, ...this.branches].map((branch) => {
       const points: WeatherPoint[] = [],
         u: number[] = [];
@@ -242,9 +265,28 @@ export class LightningBolt {
   }
 }
 
+/** processEvent jitters the top of the channel relative to the resolved hit. */
+export function lightningCloudStart(
+  config: LightningConfig,
+  end: WeatherPoint,
+  random: () => number,
+): WeatherPoint {
+  const y = end[1] + (random() * 2 - 1) * config.boltStartRadius;
+  const x = end[0] + (random() * 2 - 1) * config.boltStartRadius;
+  return [x, y, config.position[2] + config.scale[2] * 0.5];
+}
+
 export class LightningStrikeSimulation {
   readonly bolts: LightningBolt[];
   age = 0;
+
+  static fromEvent(event: LightningStrike, end: WeatherPoint) {
+    return new LightningStrikeSimulation(
+      event.config,
+      end,
+      timelineRandom(event.id, event.time, ...end),
+    );
+  }
 
   constructor(
     config: LightningConfig,
@@ -252,14 +294,7 @@ export class LightningStrikeSimulation {
     random: () => number,
   ) {
     this.bolts = Array.from({ length: 3 }, () => {
-      // processEvent 0x627f00: three independently jittered cloud starts.
-      const y = end[1] + (random() * 2 - 1) * config.boltStartRadius;
-      const x = end[0] + (random() * 2 - 1) * config.boltStartRadius;
-      const start: WeatherPoint = [
-        x,
-        y,
-        config.position[2] + config.scale[2] * 0.5,
-      ];
+      const start = lightningCloudStart(config, end, random);
       return new LightningBolt(start, end, config.strikeWidth, random);
     });
   }
@@ -271,14 +306,15 @@ export class LightningStrikeSimulation {
   }
 
   /** Reconstruct a newly mounted recorded strike without replaying old audio. */
-  advanceTo(age: number, config: LightningConfig): void {
+  advanceTo(age: number): void {
     for (
       let remaining = Math.min(LIGHTNING_STRIKE_LIFETIME, Math.max(0, age));
       remaining > 0;
     ) {
       const step = Math.min(0.032, remaining);
       this.update(step);
-      for (const bolt of this.bolts) bolt.lines(config);
+      // Reproduce the same random draws on skipped frames without building their draw lists.
+      for (const bolt of this.bolts) bolt.regenerateMinorNodes();
       remaining -= step;
     }
   }

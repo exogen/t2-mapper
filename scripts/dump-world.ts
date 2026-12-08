@@ -20,7 +20,7 @@ import {
   diffFingerprints,
   raycastFingerprint,
   type WorldFingerprint,
-} from "@/src/world/worldDump";
+} from "./lib/worldDump";
 import { arg, positionals, usage } from "./lib/args";
 import { readDemo } from "./lib/demo";
 import { createDemoStreamingRecording } from "@/src/stream/demoStreaming";

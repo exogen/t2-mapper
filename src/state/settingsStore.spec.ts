@@ -1,12 +1,21 @@
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import {
+  isModernFeatureEnabled,
+  selectDebugMode,
+  selectGraphicsMode,
+  selectHdTexturesEnabled,
+  selectOriginalDIFLightmap,
+  selectSkyRendering,
+  selectTerrainMapView,
+  selectFogEnabled,
+} from "../graphicsSettings";
+import {
   clearFogEnabledOverride,
   createSettingsStore,
   DEFAULT_RESOURCE_LOOKAHEAD_MS,
   MAX_RESOURCE_LOOKAHEAD_MS,
   MAX_ZOOM_SPEED_MS,
-  selectDebugMode,
-  selectFogEnabled,
+  setGraphicsMode,
   setPreference,
   updateHudPreference,
   updatePlayerInterpolationPreference,
@@ -42,6 +51,128 @@ afterEach(() => {
   vi.useRealTimers();
   vi.unstubAllGlobals();
 });
+
+it("starts in Classic and enables every Modern feature on first selection", () => {
+  stubSaved({});
+  const store = createSettingsStore();
+  const features = [
+    "shadowedFog",
+    "modernTrees",
+    "modernWater",
+    "modernRain",
+    "modernLightning",
+    "terrainGrass",
+    "rockEdgeBlending",
+  ] as const;
+  expect(selectGraphicsMode(store.getState())).toBe("classic");
+  expect(selectSkyRendering(store.getState())).toBe("original");
+  for (const feature of features)
+    expect(isModernFeatureEnabled(store.getState(), feature)).toBe(false);
+  setGraphicsMode("modern", store);
+  expect(selectGraphicsMode(store.getState())).toBe("modern");
+  expect(selectSkyRendering(store.getState())).toBe("lit");
+  for (const feature of features)
+    expect(isModernFeatureEnabled(store.getState(), feature)).toBe(true);
+});
+
+it("preserves modern options and diagnostics while Classic is selected and reloaded", () => {
+  stubSaved({
+    preferencesVersion: 3,
+    graphicsMode: "modern",
+    modernSunlight: false,
+    additionalTextureMaps: false,
+    modernRain: true,
+    modernWater: false,
+    terrainMapView: "normal",
+    showOriginalDIFLightmap: true,
+  });
+  const store = createSettingsStore();
+  expect(selectTerrainMapView(store.getState())).toBe("normal");
+  expect(selectSkyRendering(store.getState())).toBe("lit");
+  expect(selectOriginalDIFLightmap(store.getState())).toBe(true);
+  expect(isModernFeatureEnabled(store.getState(), "modernWater")).toBe(false);
+  expect(isModernFeatureEnabled(store.getState(), "modernLightning")).toBe(
+    true,
+  );
+  setGraphicsMode("classic", store);
+  store.flushChoices();
+  expect(lastSaved()).toMatchObject({
+    graphicsMode: "classic",
+    modernRain: true,
+    modernWater: false,
+  });
+  expect(lastSaved()).not.toHaveProperty("additionalTextureMaps");
+  expect(lastSaved()).not.toHaveProperty("modernSunlight");
+  expect(lastSaved()).not.toHaveProperty("modernLightning");
+  const reloaded = createSettingsStore();
+  const classic = reloaded.getState();
+  expect(selectGraphicsMode(classic)).toBe("classic");
+  expect(selectSkyRendering(classic)).toBe("original");
+  expect(isModernFeatureEnabled(classic, "modernRain")).toBe(false);
+  expect(selectTerrainMapView(classic)).toBe("shaded");
+  expect(selectOriginalDIFLightmap(classic)).toBe(true);
+  setGraphicsMode("modern", reloaded);
+  const modern = reloaded.getState();
+  expect(selectSkyRendering(modern)).toBe("lit");
+  expect(isModernFeatureEnabled(modern, "modernRain")).toBe(true);
+  expect(isModernFeatureEnabled(modern, "modernWater")).toBe(false);
+  expect(isModernFeatureEnabled(modern, "modernLightning")).toBe(true);
+  expect(selectTerrainMapView(modern)).toBe("normal");
+  expect(selectOriginalDIFLightmap(modern)).toBe(true);
+});
+
+it("infers the mode from opted-in features in older saves", () => {
+  stubSaved({
+    preferencesVersion: 3,
+    modernTrees: true,
+    modernSunlight: false,
+    hdTexturesEnabled: true,
+  });
+  const store = createSettingsStore();
+  expect(selectGraphicsMode(store.getState())).toBe("modern");
+  expect(selectHdTexturesEnabled(store.getState())).toBe(false);
+  expect(isModernFeatureEnabled(store.getState(), "modernTrees")).toBe(true);
+  expect(selectSkyRendering(store.getState())).toBe("lit");
+
+  setPreference("modernTrees", false, store);
+  store.flushChoices();
+  const reloaded = createSettingsStore().getState();
+  expect(selectGraphicsMode(reloaded)).toBe("modern");
+  expect(isModernFeatureEnabled(reloaded, "modernTrees")).toBe(false);
+  expect(isModernFeatureEnabled(reloaded, "modernRain")).toBe(true);
+
+  stubSaved({ graphicsMode: "auto" });
+  expect(selectGraphicsMode(createSettingsStore().getState())).toBe("classic");
+});
+
+it.each([true, false])(
+  "forces HD textures off in Modern and restores the saved %s preference in Classic",
+  (hdTexturesEnabled) => {
+    stubSaved({
+      preferencesVersion: 3,
+      graphicsMode: "classic",
+      hdTexturesEnabled,
+    });
+    const store = createSettingsStore();
+    expect(selectHdTexturesEnabled(store.getState())).toBe(hdTexturesEnabled);
+
+    setGraphicsMode("modern", store);
+    expect(selectHdTexturesEnabled(store.getState())).toBe(false);
+    expect(store.getState().hdTexturesEnabled).toBe(hdTexturesEnabled);
+    store.flushChoices();
+    expect(lastSaved()).toMatchObject({
+      graphicsMode: "modern",
+      hdTexturesEnabled,
+    });
+
+    const reloaded = createSettingsStore();
+    expect(selectHdTexturesEnabled(reloaded.getState())).toBe(false);
+    setGraphicsMode("classic", reloaded);
+    expect(selectHdTexturesEnabled(reloaded.getState())).toBe(
+      hdTexturesEnabled,
+    );
+  },
+);
 
 it.each([
   ["iPhone", false],
@@ -83,6 +214,37 @@ it("keeps the HD texture default automatic when another preference is saved", ()
     hdTexturesEnabled: false,
     invertLookY: true,
   });
+});
+
+it("persists texture format choices independently before notifying listeners", () => {
+  stubSaved({ loadKtx2Textures: "invalid", loadWebpTextures: 1 });
+  const store = createSettingsStore();
+  expect(store.getState()).toMatchObject({
+    loadKtx2Textures: true,
+    loadWebpTextures: true,
+  });
+
+  const onKtx2Change = vi.fn(() =>
+    expect(lastSaved()).toMatchObject({ loadKtx2Textures: false }),
+  );
+  const onWebpChange = vi.fn(() =>
+    expect(lastSaved()).toMatchObject({ loadWebpTextures: false }),
+  );
+  store.subscribe((state) => state.loadKtx2Textures, onKtx2Change);
+  store.subscribe((state) => state.loadWebpTextures, onWebpChange);
+
+  setPreference("loadKtx2Textures", false, store);
+  expect(createSettingsStore().getState()).toMatchObject({
+    loadKtx2Textures: false,
+    loadWebpTextures: true,
+  });
+  setPreference("loadWebpTextures", false, store);
+  expect(createSettingsStore().getState()).toMatchObject({
+    loadKtx2Textures: false,
+    loadWebpTextures: false,
+  });
+  expect(onKtx2Change).toHaveBeenCalledOnce();
+  expect(onWebpChange).toHaveBeenCalledOnce();
 });
 
 it("restores the earlier HD texture preference and gives the current key priority", () => {
@@ -155,6 +317,37 @@ it("retains the aim correction preference and drops the old smoothing flag on sa
   vi.advanceTimersByTime(500);
   expect(lastSaved().aimCorrection).toBe(true);
   expect(lastSaved()).not.toHaveProperty("aimSmoothing");
+});
+
+it("drops retired whole-face options and saves rock edge settings", () => {
+  stubSaved({ interiorSmoothingStrength: 0, interiorSmoothingAngle: 60 });
+  const store = createSettingsStore();
+  expect(store.getState()).not.toHaveProperty("interiorSmoothingStrength");
+  expect(store.getState()).not.toHaveProperty("interiorSmoothingAngle");
+  setPreference("rockEdgeBlending", true, store);
+  setPreference("rockEdgeAngle", 179, store);
+  setPreference("rockEdgeWidthCm", 23, store);
+  vi.advanceTimersByTime(500);
+  expect(lastSaved()).not.toHaveProperty("interiorSmoothingStrength");
+  expect(lastSaved()).not.toHaveProperty("interiorSmoothingAngle");
+  expect(createSettingsStore().getState()).toMatchObject({
+    rockEdgeBlending: true,
+    rockEdgeAngle: 179,
+    rockEdgeWidthCm: 23,
+  });
+});
+
+it("falls back to rock edge defaults for invalid saved values", () => {
+  stubSaved({
+    rockEdgeAngle: 180,
+    rockEdgeWidthCm: 51,
+    rockEdgeBlending: "true",
+  });
+  expect(createSettingsStore().getState()).toMatchObject({
+    rockEdgeWidthCm: 50,
+    rockEdgeAngle: 150,
+    rockEdgeBlending: true,
+  });
 });
 
 it.each([0, 2_125.5])(
@@ -414,7 +607,7 @@ it("flushes a pending choice before the save delay elapses", () => {
   expect(localStorage.setItem).not.toHaveBeenCalled();
   setPreference("fov", 90, store);
   store.flushChoices();
-  expect(lastSaved()).toEqual({ preferencesVersion: 2, fov: 90 });
+  expect(lastSaved()).toEqual({ preferencesVersion: 3, fov: 90 });
   vi.advanceTimersByTime(500);
   expect(localStorage.setItem).toHaveBeenCalledOnce();
 });
@@ -429,7 +622,7 @@ it("saves exactly the preferences chosen, including defaults and null choices", 
   store.setState({ sidebarOpen: true, followBehindPlayer: true });
   vi.advanceTimersByTime(500);
   expect(lastSaved()).toEqual({
-    preferencesVersion: 2,
+    preferencesVersion: 3,
     fov: 90,
     fpsLimit: null,
     localCastLookaheadMs: null,
@@ -437,7 +630,7 @@ it("saves exactly the preferences chosen, including defaults and null choices", 
   setPreference("invertLookY", true, createSettingsStore());
   vi.advanceTimersByTime(500);
   expect(lastSaved()).toEqual({
-    preferencesVersion: 2,
+    preferencesVersion: 3,
     fov: 90,
     fpsLimit: null,
     localCastLookaheadMs: null,
@@ -461,7 +654,7 @@ it("drops legacy defaults without dropping identifiable choices and marker-based
   setPreference("invertLookY", true, store);
   vi.advanceTimersByTime(500);
   expect(lastSaved()).toEqual({
-    preferencesVersion: 2,
+    preferencesVersion: 3,
     showChat: false,
     hdTexturesEnabled: true,
     resourceLookaheadMs: 5_000,
@@ -478,7 +671,7 @@ it("persists HUD and interpolation edits at field granularity and merges disjoin
   updatePlayerInterpolationPreference({ maxWarpTicks: 8 }, second);
   vi.advanceTimersByTime(500);
   expect(lastSaved()).toEqual({
-    preferencesVersion: 2,
+    preferencesVersion: 3,
     scoreHudPosition: "left",
     playerInterpolationOverride: { maxLatencyTicks: 0, maxWarpTicks: 8 },
   });
@@ -625,6 +818,10 @@ it.each([true, false])(
 
 it("applies mode restrictions and the URL override without touching the preferences", () => {
   const store = createSettingsStore();
+  store.setState({ terrainMapView: "height", graphicsMode: "classic" });
+  expect(selectTerrainMapView(store.getState())).toBe("shaded");
+  setGraphicsMode("modern", store);
+  expect(selectTerrainMapView(store.getState())).toBe("height");
   expect(selectDebugMode(store.getState())).toBe(true);
   expect(selectFogEnabled(store.getState())).toBe(false);
 
@@ -636,6 +833,7 @@ it("applies mode restrictions and the URL override without touching the preferen
     },
     fogEnabledOverride: false,
   });
+  expect(selectTerrainMapView(store.getState())).toBe("shaded");
   expect(selectDebugMode(store.getState())).toBe(false);
   expect(selectFogEnabled(store.getState())).toBe(true);
   setPreference("fogEnabled", false, store);
@@ -756,4 +954,204 @@ it("restores both HUD positions and the mini score style", () => {
     enabled: true,
   });
   expect(state.scoreHudStyle).toBe("transparent");
+});
+
+it("restores the selected sky treatment when returning to Modern rendering", () => {
+  stubSaved({ graphicsMode: "classic", skyRendering: "invalid" });
+  const store = createSettingsStore();
+  expect(selectSkyRendering(store.getState())).toBe("original");
+  setGraphicsMode("modern", store);
+  expect(selectSkyRendering(store.getState())).toBe("lit");
+  setPreference("skyRendering", "exposure", store);
+  setGraphicsMode("classic", store);
+  expect(selectSkyRendering(store.getState())).toBe("original");
+  store.flushChoices();
+  const reloaded = createSettingsStore();
+  setGraphicsMode("modern", reloaded);
+  expect(selectSkyRendering(reloaded.getState())).toBe("exposure");
+});
+
+it.each([
+  ["classic terrain default", { terrainSurfaceMaps: true }, "classic"],
+  ["outdoor lighting", { modernSunlight: true }, "modern"],
+  [
+    "disabled terrain maps",
+    { modernSunlight: true, terrainSurfaceMaps: false },
+    "modern",
+  ],
+  ["building maps alone", { pbrInteriors: true }, "modern"],
+  ["prop maps alone", { pbrStatics: true }, "modern"],
+  ["additional texture maps alone", { additionalTextureMaps: true }, "modern"],
+  [
+    "explicit combined preference",
+    { pbrInteriors: true, additionalTextureMaps: false },
+    "classic",
+  ],
+  [
+    "explicit Classic with old options enabled",
+    {
+      graphicsMode: "classic",
+      modernSunlight: true,
+      additionalTextureMaps: true,
+    },
+    "classic",
+  ],
+] as const)("restores the rendering mode from %s", (_, old, mode) => {
+  stubSaved({ preferencesVersion: 2, fov: 90, ...old });
+  const store = createSettingsStore();
+  expect(selectGraphicsMode(store.getState())).toBe(mode);
+  setPreference("invertLookY", true, store);
+  store.flushChoices();
+  const saved = lastSaved();
+  expect(saved).toMatchObject({ preferencesVersion: 3, fov: 90 });
+  expect(saved).not.toHaveProperty("terrainSurfaceMaps");
+  expect(saved).not.toHaveProperty("pbrInteriors");
+  expect(saved).not.toHaveProperty("pbrStatics");
+  expect(saved).not.toHaveProperty("modernSunlight");
+  expect(saved).not.toHaveProperty("additionalTextureMaps");
+  expect(selectGraphicsMode(createSettingsStore().getState())).toBe(mode);
+});
+
+it("gates terrain maps by graphics mode and keeps DIF lightmap inspection active in both", () => {
+  const store = createSettingsStore();
+  store.setState({ terrainMapView: "height", showOriginalDIFLightmap: true });
+  expect(selectTerrainMapView(store.getState())).toBe("shaded");
+  expect(selectOriginalDIFLightmap(store.getState())).toBe(true);
+
+  setGraphicsMode("modern", store);
+  expect(selectTerrainMapView(store.getState())).toBe("height");
+  expect(selectOriginalDIFLightmap(store.getState())).toBe(true);
+
+  setPreference("terrainMapView", "roughness", store);
+  expect(selectTerrainMapView(store.getState())).toBe("roughness");
+
+  setGraphicsMode("classic", store);
+  expect(selectTerrainMapView(store.getState())).toBe("shaded");
+  expect(selectOriginalDIFLightmap(store.getState())).toBe(true);
+});
+
+it("opts into individual rendering features without changing existing graphics choices", () => {
+  stubSaved({
+    preferencesVersion: 2,
+    hdTexturesEnabled: false,
+    pbrInteriors: "true",
+    showOriginalDIFLightmap: "true",
+    pbrStatics: "true",
+    modernWater: "true",
+    modernLightning: "true",
+    modernTrees: "true",
+    terrainSurfaceMaps: "false",
+    terrainMapView: "toString",
+    terrainParallaxStrength: -1,
+    terrainMacroNormalStrength: -1,
+    terrainMacroNormalTiling: 0,
+    terrainNormalStrength: 2.1,
+    terrainDetailStrength: 1.1,
+    terrainCrackStrength: "2",
+    terrainDetailFalloff: { stockReach: 2.5, stockStart: 1, reliefReach: -1 },
+    modernSunlight: "false",
+    shadowedFog: "true",
+    fogShadowStrength: 1.5,
+    fogVariation: 3,
+    sunHazeStrength: "0.5",
+    horizonAtmosphere: 2,
+    cloudShadowStrength: 1.5,
+    sunStrength: 3,
+    skyStrength: -1,
+    exteriorLightmapFill: 2.5,
+    exteriorFixtureGlow: "0.5",
+  });
+  const store = createSettingsStore();
+  expect(store.getState()).toMatchObject({
+    terrainGrass: true,
+    modernWater: true,
+    modernLightning: true,
+    modernTrees: true,
+    terrainMapView: "shaded",
+    terrainParallaxStrength: 0.5,
+    terrainMacroNormalStrength: 1,
+    terrainMacroNormalTiling: 4,
+    terrainNormalStrength: 1,
+    terrainDetailStrength: 0.5,
+    terrainCrackStrength: 0.5,
+    terrainDetailFalloff: {
+      stockReach: 2.5,
+      stockStart: 0,
+      reliefReach: 40,
+      reliefStart: 0.25,
+    },
+    shadowedFog: true,
+    fogShadowStrength: 0.5,
+    fogVariation: 0.5,
+    sunHazeStrength: 0.5,
+    horizonAtmosphere: 0.5,
+    cloudShadowStrength: 0.5,
+    sunStrength: 1.5,
+    skyStrength: 1.5,
+    exteriorLightmapFill: 1,
+    exteriorFixtureGlow: 0.5,
+    showOriginalDIFLightmap: false,
+  });
+  setGraphicsMode("modern", store);
+  setPreference("terrainMapView", "height", store);
+  setPreference("showOriginalDIFLightmap", true, store);
+  setPreference("terrainParallaxStrength", 0, store);
+  setPreference("terrainMacroNormalStrength", 0, store);
+  setPreference("terrainMacroNormalTiling", 6.5, store);
+  setPreference("terrainNormalStrength", 2, store);
+  setPreference("terrainDetailStrength", 0.4, store);
+  setPreference("terrainCrackStrength", 1.6, store);
+  setPreference(
+    "terrainDetailFalloff",
+    { stockReach: 1.5, stockStart: 0.3, reliefReach: 80, reliefStart: 0.4 },
+    store,
+  );
+  setPreference("shadowedFog", true, store);
+  setPreference("fogShadowStrength", 0.25, store);
+  setPreference("fogVariation", 0.75, store);
+  setPreference("sunHazeStrength", 0, store);
+  setPreference("horizonAtmosphere", 0.4, store);
+  setPreference("cloudShadowStrength", 0.8, store);
+  setPreference("sunStrength", 1.5, store);
+  setPreference("skyStrength", 0, store);
+  setPreference("exteriorLightmapFill", 0, store);
+  setPreference("exteriorFixtureGlow", 2, store);
+  setPreference("modernWater", true, store);
+  setPreference("modernLightning", true, store);
+  setPreference("modernTrees", true, store);
+  setPreference("terrainGrass", true, store);
+  setPreference("terrainGrass", false, store);
+  store.flushChoices();
+  expect(createSettingsStore().getState()).toMatchObject({
+    hdTexturesEnabled: false,
+    terrainGrass: false,
+    modernWater: true,
+    modernLightning: true,
+    modernTrees: true,
+    graphicsMode: "modern",
+    terrainMapView: "height",
+    showOriginalDIFLightmap: true,
+    terrainParallaxStrength: 0,
+    terrainMacroNormalStrength: 0,
+    terrainMacroNormalTiling: 6.5,
+    terrainNormalStrength: 2,
+    terrainDetailStrength: 0.4,
+    terrainCrackStrength: 1.6,
+    terrainDetailFalloff: {
+      stockReach: 1.5,
+      stockStart: 0.3,
+      reliefReach: 80,
+      reliefStart: 0.4,
+    },
+    shadowedFog: true,
+    fogShadowStrength: 0.25,
+    fogVariation: 0.75,
+    sunHazeStrength: 0,
+    horizonAtmosphere: 0.4,
+    cloudShadowStrength: 0.8,
+    sunStrength: 1.5,
+    skyStrength: 0,
+    exteriorLightmapFill: 0,
+    exteriorFixtureGlow: 2,
+  });
 });

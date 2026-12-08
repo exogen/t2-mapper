@@ -105,6 +105,7 @@ export function installLightPool(engine: GameEngine): () => void {
     const colors = effectLightUniforms.effectLightColor.value;
     const fades = effectLightUniforms.effectLightFade.value;
     const radii = effectLightUniforms.effectLightRadius.value;
+    let fogMask = 0;
     for (let i = 0; i < EFFECT_LIGHT_COUNT; i++) {
       const src = active[i];
       if (!src) {
@@ -120,7 +121,9 @@ export function installLightPool(engine: GameEngine): () => void {
       colors[i * 3 + 2] = src.color.b * src.intensity;
       fades[i] = screenSizeFade(src, camera, viewportHeight);
       radii[i] = src.radius;
+      if (src.fogged) fogMask |= 1 << i;
     }
+    effectLightUniforms.effectLightFogMask.value = fogMask;
     // Directions are world-space vectors; the shape shader lights in view space.
     shapeSunUniforms.shapeSunViewDir.value.copy(
       _viewDir

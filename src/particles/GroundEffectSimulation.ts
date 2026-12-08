@@ -1,6 +1,7 @@
 import { Matrix4 } from "three";
 import { EmitterInstance, resolveEmitterData } from "./ParticleSystem";
 import { GroundVehicleCollision } from "./groundVehicleCollision";
+import { engineStore } from "../state/engineStore";
 import { terrainParticleColors } from "./terrainProperties";
 import {
   clearGroundActionMaps,
@@ -277,6 +278,7 @@ export class GroundEffectSimulation {
     this.gravity = frame.gravity;
     this.terrainColors = terrainParticleColors(
       collisionState().terrain?.textureName,
+      engineStore.getState().runtime.runtime?.state.materialColors,
     );
     for (const entry of this.emitters.values()) {
       entry.touched = false;
